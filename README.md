@@ -20,3 +20,18 @@ rm -rf /Applications/Jepret.app && cp -R build/Jepret.app /Applications/
 `build.sh` menjalankan uji render (`Jepret --selftest`) sebelum membungkus `.app`.
 
 Catatan: `build.sh` menandatangani dengan sertifikat lokal "Jepret Local Signing" di Keychain login, supaya izin Rekam Layar tetap berlaku antar build. Tanpa sertifikat itu, build jatuh ke ad-hoc dan izin diminta ulang tiap build.
+
+## Rekam meeting + rangkuman (⌘⇧0)
+
+1. Mulai meeting di Discord/Google Meet → tekan **⌘⇧0** (atau menu → Rekam meeting + rangkum).
+2. Ikon menu bar jadi mic merah + timer. Selesai meeting → klik ikon (atau ⌘⇧0 lagi).
+3. Jepret mentranskrip (Whisper lokal, Bahasa Indonesia) lalu merangkum dengan Claude → `rangkuman.md` terbuka otomatis.
+
+Hasil di `~/Documents/Jepret Meeting/Meeting <tanggal>/`: `rangkuman.md`, `transkrip.md`, `suara-peserta.m4a`, `suara-saya.m4a` (±16 MB/jam per track).
+
+Kebutuhan sekali pasang:
+- `brew install whisper-cpp`
+- Model `ggml-large-v3-turbo-q5_0.bin` di `~/Library/Application Support/Jepret/models/`
+- API key Anthropic: menu → Atur API key Anthropic… (disimpan di Keychain)
+
+Pakai headset supaya suara peserta tidak masuk ke mic (gema dobel dibuang otomatis, tapi headset lebih bersih).
