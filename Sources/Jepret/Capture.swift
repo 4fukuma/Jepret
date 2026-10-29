@@ -15,13 +15,14 @@ enum Capturer {
     @MainActor
     static func captureAll() async throws -> [Shot] {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        let mine = content.windows.filter { $0.owningApplication?.processID == getpid() }
         var shots: [Shot] = []
         for screen in NSScreen.screens {
             guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber,
                   let display = content.displays.first(where: { $0.displayID == number.uint32Value })
             else { continue }
 
-            let filter = SCContentFilter(display: display, excludingWindows: [])
+            let filter = SCContentFilter(display: display, excludingWindows: mine)
             let config = SCStreamConfiguration()
             let scale = screen.backingScaleFactor
             config.width = Int(screen.frame.width * scale)

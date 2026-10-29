@@ -13,6 +13,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let meeting = MeetingRecorder()
     private var meetingHotKey: HotKey?
     private var meetingBusy = false
+    private let meetingFloat = MeetingFloat()
+    private var floatItem: NSMenuItem!
     private var loginItem: NSMenuItem!
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -44,6 +46,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             item.target = self
             menu.addItem(item)
         }
+        floatItem = NSMenuItem(title: "Tombol meeting melayang", action: #selector(toggleFloat), keyEquivalent: "")
+        floatItem.target = self
+        menu.addItem(floatItem)
         menu.addItem(.separator())
         loginItem = NSMenuItem(title: "Buka saat login", action: #selector(toggleLogin), keyEquivalent: "")
         loginItem.target = self
@@ -68,6 +73,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.toggleMeeting()
         }
         capture.onRecordingChange = { [weak self] recording in self?.recordingChanged(recording) }
+        meetingFloat.onClick = { [weak self] in self?.toggleMeeting() }
+        meetingFloat.setVisible(MeetingFloat.enabled)
         NSLog("Jepret: status item=%@ hotkey ⌘9 terdaftar=%@ izin rekam layar=%@",
               statusItem.button == nil ? "gagal" : "ok",
               hotKey?.registered == true ? "ya" : "tidak",
@@ -86,6 +93,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func menuWillOpen(_ menu: NSMenu) {
         loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        floatItem.state = MeetingFloat.enabled ? .on : .off
     }
 
     @objc private func takeShot() {
@@ -168,6 +176,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 try await meeting.start()
                 showRecording(symbol: "mic.circle.fill", tip: "Merekam meeting — klik untuk berhenti & rangkum (⌘⇧0)",
                               stop: #selector(stopMeeting)) { [weak self] in self?.meeting.startedAt }
+                meetingFloat.set(.recording(meeting.startedAt ?? Date()))
                 if !meeting.micEnabled {
                     let a = NSAlert()
                     a.messageText = "Mikrofon tidak ikut direkam"
@@ -183,7 +192,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func stopMeeting() {
         Task { @MainActor in
-            guard let folder = await meeting.stop() else { showIdle(); return }
+            guard let folder = await meeting.stop() else { showIdle(); meetingFloat.set(.idle); return }
             showIdle()
             processMeeting(folder)
         }
@@ -198,11 +207,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem.button?.image = NSImage(systemSymbolName: "waveform", accessibilityDescription: "Memproses meeting")
         statusItem.button?.imagePosition = .imageLeading
         statusItem.button?.title = " Transkrip…"
+        meetingFloat.set(.busy("Transkrip…"))
         Task { @MainActor in
-            defer { meetingBusy = false; showIdleIcon() }
+            defer { meetingBusy = false; showIdleIcon(); meetingFloat.set(.idle) }
             do {
                 let url = try await MeetingProcessor.process(folder: folder, summarize: summarize) { text in
-                    DispatchQueue.main.async { [weak self] in self?.statusItem.button?.title = " " + text }
+                    DispatchQueue.main.async { [weak self] in
+                        self?.statusItem.button?.title = " " + text
+                        self?.meetingFloat.set(.busy(text))
+                    }
                 }
                 NSSound(named: "Glass")?.play()
                 NSWorkspace.shared.open(url)
@@ -234,6 +247,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func openMeetings() { NSWorkspace.shared.open(Meeting.baseFolder) }
 
     @objc private func setAPIKey() { _ = KeyStore.askAndSave() }
+
+    @objc private func toggleFloat() {
+        MeetingFloat.enabled.toggle()
+        meetingFloat.setVisible(MeetingFloat.enabled)
+    }
 
     @objc private func toggleLogin() {
         do {

@@ -35,3 +35,11 @@ Kebutuhan sekali pasang:
 - API key Anthropic: menu → Atur API key Anthropic… (disimpan di Keychain)
 
 Pakai headset supaya suara peserta tidak masuk ke mic (gema dobel dibuang otomatis, tapi headset lebih bersih).
+
+### Tombol melayang + pengingat
+Kapsul kecil selalu di atas layar (geser untuk pindah, posisi diingat; matikan lewat menu → Tombol meeting melayang).
+- **Rekam meeting** — klik untuk mulai.
+- **Meeting jalan · Rekam** (garis oranye berkedip) — Discord/browser (Meet)/Zoom/Teams sedang memakai mic + speaker tapi belum direkam.
+- **12:34** merah — sedang merekam, klik untuk stop & rangkum.
+- **… · Selesai? Stop** (garis kuning) — mic aplikasi meeting sudah mati ±15 detik tapi rekaman masih jalan.
+Deteksi lewat CoreAudio (macOS 14.4+), tanpa izin tambahan. Cek manual: `Jepret --meeting-detect`.

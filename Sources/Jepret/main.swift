@@ -85,6 +85,17 @@ MainActor.assumeIsolated {
         NSApplication.shared.run()
     }
 
+    if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--float-snapshot" {
+        NSApplication.shared.setActivationPolicy(.prohibited)
+        MeetingFloat().snapshot(to: URL(fileURLWithPath: CommandLine.arguments[2]))
+        exit(0)
+    }
+
+    if CommandLine.arguments.count >= 2, CommandLine.arguments[1] == "--meeting-detect" {
+        print(MeetingDetector.report().joined(separator: "\n"))
+        exit(0)
+    }
+
     let app = NSApplication.shared
     let delegate = AppDelegate()
     app.delegate = delegate
