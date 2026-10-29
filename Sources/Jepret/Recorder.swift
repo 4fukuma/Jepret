@@ -24,12 +24,14 @@ enum RecordQuality: Int, CaseIterable {
     }
 
     /// Bitrate rata-rata. Isi layar mudah dikompres, jadi bit per piksel kecil sudah cukup tajam.
-    func bitrate(width: Int, height: Int) -> Int {
-        let pixelsPerSecond = Double(width * height * 30)
+    /// Batas atas/bawah ikut naik sebanding fps supaya ketajaman per frame sama.
+    func bitrate(width: Int, height: Int, fps: Int = 30) -> Int {
+        let pixelsPerSecond = Double(width * height * fps)
+        let k = Double(fps) / 30
         switch self {
-        case .hemat: return Int(min(max(pixelsPerSecond * 0.025, 500_000), 1_500_000))
-        case .standar: return Int(min(max(pixelsPerSecond * 0.06, 1_500_000), 4_000_000))
-        case .tajam: return Int(min(max(pixelsPerSecond * 0.05, 4_000_000), 12_000_000))
+        case .hemat: return Int(min(max(pixelsPerSecond * 0.025, 500_000 * k), 1_500_000 * k))
+        case .standar: return Int(min(max(pixelsPerSecond * 0.06, 1_500_000 * k), 4_000_000 * k))
+        case .tajam: return Int(min(max(pixelsPerSecond * 0.05, 4_000_000 * k), 12_000_000 * k))
         }
     }
 
@@ -79,7 +81,7 @@ final class Recorder {
 
     /// `rect` dalam koordinat titik layar `screen` (asal kiri-bawah, seperti NSView).
     func start(screen: NSScreen, rect: NSRect, quality: RecordQuality, audio: RecordAudio,
-               outputURL: URL? = nil, showBorder: Bool = true, excludeSelf: Bool = true) async throws {
+               outputURL: URL? = nil, showBorder: Bool = true, excludeSelf: Bool = true, fps: Int = 30) async throws {
         guard stream == nil else { return }
         if audio == .mic {
             let granted = await AVCaptureDevice.requestAccess(for: .audio)
@@ -104,7 +106,7 @@ final class Recorder {
         config.sourceRect = CGRect(x: rect.minX, y: screen.frame.height - rect.maxY, width: rect.width, height: rect.height)
         config.width = width
         config.height = height
-        config.minimumFrameInterval = CMTime(value: 1, timescale: 30)
+        config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(fps))
         config.showsCursor = true
         config.queueDepth = 6
         config.pixelFormat = kCVPixelFormatType_32BGRA
@@ -119,7 +121,7 @@ final class Recorder {
         let fileURL = outputURL ?? Recorder.newFileURL()
         try? FileManager.default.removeItem(at: fileURL)
         let sink = try RecordingSink(url: fileURL, width: width, height: height,
-                                     codec: quality.codec, bitrate: quality.bitrate(width: width, height: height),
+                                     codec: quality.codec, bitrate: quality.bitrate(width: width, height: height, fps: fps), fps: fps,
                                      audio: audio)
         let stream = SCStream(filter: filter, configuration: config, delegate: sink)
         try stream.addStreamOutput(sink, type: .screen, sampleHandlerQueue: sink.queue)
@@ -187,12 +189,12 @@ final class RecordingSink: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
     private var lastVideoTime = CMTime.invalid
     private(set) var failed = false
 
-    init(url: URL, width: Int, height: Int, codec: AVVideoCodecType, bitrate: Int, audio: RecordAudio) throws {
+    init(url: URL, width: Int, height: Int, codec: AVVideoCodecType, bitrate: Int, fps: Int, audio: RecordAudio) throws {
         writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
         var compression: [String: Any] = [
             AVVideoAverageBitRateKey: bitrate,
-            AVVideoExpectedSourceFrameRateKey: 30,
-            AVVideoMaxKeyFrameIntervalKey: 60,
+            AVVideoExpectedSourceFrameRateKey: fps,
+            AVVideoMaxKeyFrameIntervalKey: fps * 2,
         ]
         if codec == .h264 { compression[AVVideoProfileLevelKey] = AVVideoProfileLevelH264HighAutoLevel }
         videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: [

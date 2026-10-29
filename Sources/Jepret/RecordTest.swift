@@ -6,7 +6,7 @@ import AVFoundation
 /// merekamnya, lalu menulis ringkasan ukuran ke <out.mp4>.txt.
 enum RecordTest {
     @MainActor
-    static func run(path: String, quality: RecordQuality, seconds: Double) {
+    static func run(path: String, quality: RecordQuality, seconds: Double, fps: Int = 30) {
         let screen = NSScreen.main!
         let rect = NSRect(x: 0, y: 0, width: min(1440, screen.frame.width), height: min(900, screen.frame.height - 40))
         let window = NSWindow(contentRect: rect.offsetBy(dx: screen.frame.minX, dy: screen.frame.minY),
@@ -15,7 +15,7 @@ enum RecordTest {
         let view = MovingView(frame: NSRect(origin: .zero, size: rect.size))
         window.contentView = view
         window.orderFrontRegardless()
-        let timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { _ in
+        let timer = Timer.scheduledTimer(withTimeInterval: 1.0 / Double(fps), repeats: true) { _ in
             MainActor.assumeIsolated { view.tick += 1; view.needsDisplay = true }
         }
 
@@ -26,7 +26,7 @@ enum RecordTest {
             do {
                 try await Task.sleep(nanoseconds: 500_000_000)
                 try await recorder.start(screen: screen, rect: rect, quality: quality, audio: .none,
-                                         outputURL: url, showBorder: false, excludeSelf: false)
+                                         outputURL: url, showBorder: false, excludeSelf: false, fps: fps)
                 try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
                 let out = await recorder.stop()
                 timer.invalidate()
@@ -38,8 +38,9 @@ enum RecordTest {
                 let track = try await asset.loadTracks(withMediaType: .video).first
                 let size = try await track?.load(.naturalSize) ?? .zero
                 let mb = bytes / 1_048_576
-                report = String(format: "OK %@ %.0fx%.0f durasi=%.1fs ukuran=%.2fMB => %.1f MB/menit",
-                                quality.label, size.width, size.height, duration, mb, mb / duration * 60)
+                let frames = try await track?.load(.nominalFrameRate) ?? 0
+                report = String(format: "OK %@ %dfps(nominal %.0f) %.0fx%.0f durasi=%.1fs ukuran=%.2fMB => %.1f MB/menit",
+                                quality.label, fps, frames, size.width, size.height, duration, mb, mb / duration * 60)
             } catch {
                 report = "ERROR \(error.localizedDescription)"
             }

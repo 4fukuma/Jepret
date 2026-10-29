@@ -29,7 +29,8 @@ MainActor.assumeIsolated {
     if CommandLine.arguments.count >= 5, CommandLine.arguments[1] == "--record-test" {
         let q: RecordQuality = ["hemat": .hemat, "standar": .standar, "tajam": .tajam][CommandLine.arguments[3]] ?? .hemat
         NSApplication.shared.setActivationPolicy(.accessory)
-        RecordTest.run(path: CommandLine.arguments[2], quality: q, seconds: Double(CommandLine.arguments[4]) ?? 10)
+        RecordTest.run(path: CommandLine.arguments[2], quality: q, seconds: Double(CommandLine.arguments[4]) ?? 10,
+                       fps: CommandLine.arguments.count >= 6 ? Int(CommandLine.arguments[5]) ?? 30 : 30)
         NSApplication.shared.run()
     }
 
