@@ -1,0 +1,565 @@
+import AppKit
+import AVFoundation
+import ScreenCaptureKit
+import Security
+
+// Rekam meeting (Discord, Google Meet, dll.) → transkrip Whisper lokal → rangkuman Claude.
+// Suara orang lain (keluar dari speaker Mac) dan suara kamu (mikrofon) disimpan terpisah,
+// jadi transkrip bisa membedakan "Saya" dan "Peserta".
+
+enum Meeting {
+    static let sampleRate: Double = 16_000   // format yang dipakai Whisper
+
+    static var baseFolder: URL {
+        let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Jepret Meeting")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    static func newFolder() -> URL {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "id_ID")
+        f.dateFormat = "yyyy-MM-dd 'jam' HH.mm"
+        var url = baseFolder.appendingPathComponent("Meeting \(f.string(from: Date()))")
+        var n = 2
+        while FileManager.default.fileExists(atPath: url.path) {
+            url = baseFolder.appendingPathComponent("Meeting \(f.string(from: Date())) (\(n))")
+            n += 1
+        }
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    static let othersFile = "suara-peserta.m4a"
+    static let mineFile = "suara-saya.m4a"
+}
+
+enum MeetingError: LocalizedError {
+    case whisperMissing, modelMissing(String), noSpeech, noAPIKey, tool(String), api(String), refused(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .whisperMissing: return "whisper-cli belum terpasang. Jalankan: brew install whisper-cpp"
+        case .modelMissing(let p): return "Model Whisper tidak ditemukan di \(p)."
+        case .noSpeech: return "Tidak ada suara percakapan yang terdeteksi di rekaman."
+        case .noAPIKey: return "API key Anthropic belum diatur (menu Jepret → Atur API key Anthropic…)."
+        case .tool(let m): return m
+        case .api(let m): return "API Anthropic: \(m)"
+        case .refused(let m): return "Claude menolak merangkum (\(m))."
+        }
+    }
+}
+
+// MARK: - Rekam
+
+/// Rekam suara Mac + mikrofon lewat ScreenCaptureKit, tanpa video.
+@MainActor
+final class MeetingRecorder {
+    private var stream: SCStream?
+    private var sink: MeetingSink?
+    private(set) var startedAt: Date?
+    private(set) var folder: URL?
+    private(set) var micEnabled = false
+    var isRecording: Bool { stream != nil }
+
+    func start(folder: URL? = nil, useMic: Bool = true) async throws {
+        guard stream == nil else { return }
+        var mic = false
+        if useMic, #available(macOS 15.0, *) {
+            mic = await AVCaptureDevice.requestAccess(for: .audio)
+        }
+
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        guard let display = content.displays.first else { throw CaptureError.noDisplays }
+        let me = content.applications.filter { $0.processID == getpid() }
+        let filter = SCContentFilter(display: display, excludingApplications: me, exceptingWindows: [])
+
+        let config = SCStreamConfiguration()
+        // Video wajib ada di SCStream; dibuat sekecil mungkin dan diabaikan.
+        config.width = 2
+        config.height = 2
+        config.minimumFrameInterval = CMTime(value: 1, timescale: 1)
+        config.showsCursor = false
+        config.capturesAudio = true
+        config.excludesCurrentProcessAudio = true
+        config.sampleRate = 48_000
+        config.channelCount = 1
+        if #available(macOS 15.0, *), mic { config.captureMicrophone = true }
+
+        let dir = folder ?? Meeting.newFolder()
+        let start = CMClockGetTime(CMClockGetHostTimeClock())
+        let sink = try MeetingSink(folder: dir, start: start, mic: mic)
+        let stream = SCStream(filter: filter, configuration: config, delegate: sink)
+        try stream.addStreamOutput(sink, type: .screen, sampleHandlerQueue: sink.queue)
+        try stream.addStreamOutput(sink, type: .audio, sampleHandlerQueue: sink.queue)
+        if #available(macOS 15.0, *), mic {
+            try stream.addStreamOutput(sink, type: .microphone, sampleHandlerQueue: sink.queue)
+        }
+        try await stream.startCapture()
+
+        self.stream = stream
+        self.sink = sink
+        self.folder = dir
+        micEnabled = mic
+        startedAt = Date()
+    }
+
+    /// Hentikan dan tutup file audio. Mengembalikan folder meeting.
+    func stop() async -> URL? {
+        guard let stream, let sink else { return nil }
+        try? await stream.stopCapture()
+        await sink.finish()
+        self.stream = nil
+        self.sink = nil
+        startedAt = nil
+        return folder
+    }
+}
+
+final class MeetingSink: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
+    let queue = DispatchQueue(label: "jepret.meeting")
+    private let others: AudioTrackWriter
+    private let mine: AudioTrackWriter?
+
+    init(folder: URL, start: CMTime, mic: Bool) throws {
+        others = try AudioTrackWriter(url: folder.appendingPathComponent(Meeting.othersFile), start: start)
+        mine = mic ? try AudioTrackWriter(url: folder.appendingPathComponent(Meeting.mineFile), start: start) : nil
+        super.init()
+    }
+
+    func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard sampleBuffer.isValid else { return }
+        switch type {
+        case .audio: others.append(sampleBuffer)
+        case .microphone: mine?.append(sampleBuffer)
+        default: break
+        }
+    }
+
+    func stream(_ stream: SCStream, didStopWithError error: Error) {
+        NSLog("Jepret: rekam meeting berhenti karena error: %@", error.localizedDescription)
+    }
+
+    func finish() async {
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            queue.async { [self] in
+                let end = CMClockGetTime(CMClockGetHostTimeClock())
+                others.finish(at: end)
+                mine?.finish(at: end)
+                done.resume()
+            }
+        }
+    }
+}
+
+/// Satu track audio → M4A 16 kHz mono. Jeda tanpa suara (mis. tidak ada yang bicara)
+/// diisi hening supaya waktu di file tetap sama dengan waktu nyata; dua track jadi sejajar.
+final class AudioTrackWriter {
+    private var file: AVAudioFile?
+    private let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Meeting.sampleRate, channels: 1, interleaved: false)!
+    private var converter: AVAudioConverter?
+    private var inputFormat: AVAudioFormat?
+    private let start: CMTime
+    private var written: AVAudioFramePosition = 0
+
+    init(url: URL, start: CMTime) throws {
+        self.start = start
+        try? FileManager.default.removeItem(at: url)
+        file = try AVAudioFile(forWriting: url, settings: [
+            AVFormatIDKey: kAudioFormatMPEG4AAC,
+            AVSampleRateKey: Meeting.sampleRate,
+            AVNumberOfChannelsKey: 1,
+            AVEncoderBitRateKey: 32_000,
+        ], commonFormat: .pcmFormatFloat32, interleaved: false)
+    }
+
+    func append(_ sampleBuffer: CMSampleBuffer) {
+        guard file != nil, let desc = sampleBuffer.formatDescription?.audioStreamBasicDescription else { return }
+        var asbd = desc
+        if inputFormat == nil || inputFormat!.streamDescription.pointee.mSampleRate != asbd.mSampleRate
+            || inputFormat!.channelCount != asbd.mChannelsPerFrame {
+            inputFormat = AVAudioFormat(streamDescription: &asbd)
+            converter = inputFormat.flatMap { AVAudioConverter(from: $0, to: format) }
+        }
+        guard let inputFormat, let converter else { return }
+
+        let pts = CMTimeGetSeconds(CMTimeSubtract(sampleBuffer.presentationTimeStamp, start))
+        padSilence(until: AVAudioFramePosition(max(0, pts) * Meeting.sampleRate))
+
+        try? sampleBuffer.withAudioBufferList { list, _ in
+            guard let input = AVAudioPCMBuffer(pcmFormat: inputFormat, bufferListNoCopy: list.unsafePointer) else { return }
+            let capacity = AVAudioFrameCount(Double(input.frameLength) * Meeting.sampleRate / inputFormat.sampleRate) + 64
+            guard let output = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else { return }
+            var fed = false
+            var error: NSError?
+            converter.convert(to: output, error: &error) { _, status in
+                if fed { status.pointee = .noDataNow; return nil }
+                fed = true
+                status.pointee = .haveData
+                return input
+            }
+            write(output)
+        }
+    }
+
+    func finish(at end: CMTime) {
+        padSilence(until: AVAudioFramePosition(max(0, CMTimeGetSeconds(CMTimeSubtract(end, start))) * Meeting.sampleRate))
+        if #available(macOS 15.0, *) { file?.close() }
+        file = nil
+    }
+
+    /// Isi hening kalau ada celah > 0,1 detik antara yang sudah ditulis dan posisi seharusnya.
+    private func padSilence(until target: AVAudioFramePosition) {
+        var gap = target - written
+        guard gap > AVAudioFramePosition(Meeting.sampleRate / 10) else { return }
+        while gap > 0 {
+            let n = AVAudioFrameCount(min(gap, 16_000))
+            guard let silence = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: n) else { return }
+            silence.frameLength = n   // buffer baru sudah berisi nol
+            write(silence)
+            gap -= AVAudioFramePosition(n)
+        }
+    }
+
+    private func write(_ buffer: AVAudioPCMBuffer) {
+        guard buffer.frameLength > 0 else { return }
+        do {
+            try file?.write(from: buffer)
+            written += AVAudioFramePosition(buffer.frameLength)
+        } catch {
+            NSLog("Jepret: gagal tulis audio meeting: %@", error.localizedDescription)
+        }
+    }
+}
+
+// MARK: - Proses: transkrip + rangkuman
+
+struct TranscriptLine {
+    let start: Double
+    let speaker: String
+    let text: String
+}
+
+enum MeetingProcessor {
+    static var modelDir: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Jepret/models")
+    }
+    static let model = "ggml-large-v3-turbo-q5_0.bin"
+
+    static var whisperPath: String? {
+        ["/opt/homebrew/bin/whisper-cli", "/usr/local/bin/whisper-cli"].first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
+    /// Transkrip semua track di folder lalu (opsional) rangkum. Mengembalikan file yang sebaiknya dibuka.
+    static func process(folder: URL, summarize: Bool = true,
+                        progress: @escaping @Sendable (String) -> Void = { _ in }) async throws -> URL {
+        let log = folder.appendingPathComponent("proses.log")
+        FileManager.default.createFile(atPath: log.path, contents: nil)
+
+        var lines: [TranscriptLine] = []
+        let tracks = [(Meeting.othersFile, "Peserta"), (Meeting.mineFile, "Saya")]
+            .filter { FileManager.default.fileExists(atPath: folder.appendingPathComponent($0.0).path) }
+        for (i, (file, speaker)) in tracks.enumerated() {
+            progress("Transkrip \(i + 1)/\(tracks.count)…")
+            lines += try await transcribe(folder.appendingPathComponent(file), speaker: speaker, log: log)
+        }
+        lines.sort { $0.start < $1.start }
+        lines = dedupeEcho(lines)
+        guard !lines.isEmpty else { throw MeetingError.noSpeech }
+
+        let transcript = lines.map { "[\(clock($0.start))] \($0.speaker): \($0.text)" }.joined(separator: "\n")
+        let transcriptURL = folder.appendingPathComponent("transkrip.md")
+        try ("# Transkrip — \(folder.lastPathComponent)\n\n" + lines.map {
+            "**[\(clock($0.start))] \($0.speaker):** \($0.text)  "
+        }.joined(separator: "\n") + "\n").write(to: transcriptURL, atomically: true, encoding: .utf8)
+
+        guard summarize else { return transcriptURL }
+        progress("Merangkum…")
+        let duration = lines.last.map { clock($0.start) } ?? "-"
+        let summary = try await Summarizer.summarize(transcript: transcript, title: folder.lastPathComponent, duration: duration)
+        let summaryURL = folder.appendingPathComponent("rangkuman.md")
+        try ("# Rangkuman — \(folder.lastPathComponent)\n\n_Durasi ±\(duration) · transkrip lengkap: transkrip.md · audio: \(tracks.map(\.0).joined(separator: ", "))_\n\n"
+             + summary + "\n").write(to: summaryURL, atomically: true, encoding: .utf8)
+        return summaryURL
+    }
+
+    static func transcribe(_ audio: URL, speaker: String, log: URL) async throws -> [TranscriptLine] {
+        guard let whisper = whisperPath else { throw MeetingError.whisperMissing }
+        let model = modelDir.appendingPathComponent(model)
+        guard FileManager.default.fileExists(atPath: model.path) else { throw MeetingError.modelMissing(model.path) }
+
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("jepret-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let wav = tmp.appendingPathComponent("audio.wav")
+        try await run("/usr/bin/afconvert", ["-f", "WAVE", "-d", "LEI16@16000", "-c", "1", audio.path, wav.path], log: log)
+
+        // Hanya potongan yang berisi suara yang dikirim ke Whisper. Bagian hening panjang membuat Whisper
+        // mengarang ("Terima kasih.") dan menggeser cap waktu; --vad bawaan whisper.cpp 1.9.5 juga menggeser
+        // cap waktu. Dengan potongan sendiri, waktu = awal potongan + waktu di dalam potongan (akurat).
+        let chunks = try SpeechChunker.split(wav: wav, into: tmp)
+        guard !chunks.isEmpty else { return [] }
+        // Satu kali muat model untuk semua potongan. -mc 0: tanpa konteks antar-potongan (cegah kalimat berulang).
+        var args = ["-m", model.path, "-l", "id", "-t", "4", "-np", "-mc", "0", "-sns", "-oj"]
+        for c in chunks { args += ["-f", c.url.path] }
+        try await run(whisper, args, log: log)
+
+        var lines: [TranscriptLine] = []
+        for c in chunks {
+            guard let data = try? Data(contentsOf: URL(fileURLWithPath: c.url.path + ".json")),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+            for seg in json["transcription"] as? [[String: Any]] ?? [] {
+                let text = (seg["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let from = (seg["offsets"] as? [String: Any])?["from"] as? Double ?? 0
+                guard !text.isEmpty, !isNoise(text) else { continue }
+                lines.append(TranscriptLine(start: c.start + from / 1000, speaker: speaker, text: text))
+            }
+        }
+        return lines
+    }
+
+    /// Whisper kadang "mendengar" kalimat palsu di bagian hening/musik.
+    static func isNoise(_ text: String) -> Bool {
+        let t = text.lowercased()
+        if t.hasPrefix("[") || t.hasPrefix("(") || t.hasPrefix("♪") { return true }
+        let junk = ["terima kasih telah menonton", "terima kasih sudah menonton", "subtitle by", "sub indo by", "thank you for watching"]
+        return junk.contains { t.contains($0) }
+    }
+
+    /// Kalau pakai speaker (bukan headset), mic ikut menangkap suara peserta → kalimat dobel. Buang yang dobel.
+    static func dedupeEcho(_ lines: [TranscriptLine]) -> [TranscriptLine] {
+        let others = lines.filter { $0.speaker == "Peserta" }
+        return lines.filter { line in
+            guard line.speaker == "Saya" else { return true }
+            let words = Set(line.text.lowercased().split(separator: " "))
+            guard words.count >= 4 else { return true }
+            return !others.contains { o in
+                abs(o.start - line.start) < 4 && {
+                    let ow = Set(o.text.lowercased().split(separator: " "))
+                    return Double(words.intersection(ow).count) / Double(words.count) > 0.6
+                }()
+            }
+        }
+    }
+
+    static func clock(_ s: Double) -> String {
+        let t = Int(s)
+        return t >= 3600 ? String(format: "%d:%02d:%02d", t / 3600, t / 60 % 60, t % 60) : String(format: "%02d:%02d", t / 60, t % 60)
+    }
+
+    /// Jalankan program; keluaran masuk ke proses.log di folder meeting.
+    static func run(_ exe: String, _ args: [String], log: URL) async throws {
+        let handle = try FileHandle(forWritingTo: log)
+        handle.seekToEndOfFile()
+        handle.write("$ \(exe) \(args.joined(separator: " "))\n".data(using: .utf8)!)
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: exe)
+        p.arguments = args
+        p.standardOutput = handle
+        p.standardError = handle
+        let status: Int32 = try await withCheckedThrowingContinuation { cont in
+            p.terminationHandler = { cont.resume(returning: $0.terminationStatus) }
+            do { try p.run() } catch { cont.resume(throwing: error) }
+        }
+        try? handle.close()
+        if status != 0 {
+            throw MeetingError.tool("\((exe as NSString).lastPathComponent) gagal (kode \(status)). Lihat proses.log di folder meeting.")
+        }
+    }
+}
+
+// MARK: - Claude
+
+enum Summarizer {
+    static let model = "claude-opus-5-5"
+
+    static let system = """
+    Kamu notulis rapat. Kamu menerima transkrip otomatis (Whisper) dari meeting online (Discord / Google Meet).
+    "Saya" = pemilik rekaman (dari mikrofonnya). "Peserta" = semua suara lain dari aplikasi meeting; bisa lebih dari satu orang — kalau nama orang terdengar disebut, pakai namanya.
+    Transkrip otomatis bisa salah dengar atau salah eja istilah: tafsirkan dari konteks, tapi jangan mengarang hal yang tidak dibicarakan.
+
+    Tulis dalam Bahasa Indonesia santai-profesional, Markdown, dengan bagian persis ini:
+    ## Ringkasan
+    3–6 kalimat: tujuan meeting, apa yang dibahas, hasil akhirnya.
+    ## Poin Penting
+    Bullet, paling penting di atas. Sertakan angka, nama, tanggal, harga kalau disebut.
+    ## Keputusan
+    Bullet keputusan yang disepakati. Tulis "Belum ada keputusan yang jelas." kalau tidak ada.
+    ## Yang Harus Dikerjakan
+    Checklist `- [ ] tugas — PIC: siapa — tenggat: kapan`. Pakai "belum disebut" kalau PIC/tenggat tidak jelas. Tugas untuk "Saya" taruh paling atas.
+    ## Pertanyaan Terbuka
+    Hal yang belum terjawab atau perlu dicek ulang. Hilangkan bagian ini kalau tidak ada.
+
+    Langsung mulai dari "## Ringkasan", tanpa kalimat pembuka.
+    """
+
+    static func summarize(transcript: String, title: String, duration: String) async throws -> String {
+        guard let key = KeyStore.anthropicKey else { throw MeetingError.noAPIKey }
+        var req = URLRequest(url: URL(string: "https://api.anthropic.com/v1/messages")!)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 600
+        req.setValue("application/json", forHTTPHeaderField: "content-type")
+        req.setValue(key, forHTTPHeaderField: "x-api-key")
+        req.setValue("2026-10-21", forHTTPHeaderField: "anthropic-version")
+        // Kalau filter keamanan salah tangkap, API otomatis mencoba model cadangan.
+        req.setValue("server-side-fallback-2026-07-01", forHTTPHeaderField: "anthropic-beta")
+        let body: [String: Any] = [
+            "model": model,
+            "max_tokens": 16_000,
+            "output_config": ["effort": "medium"],
+            "fallbacks": "default",
+            "system": system,
+            "messages": [[
+                "role": "user",
+                "content": "Meeting: \(title) (durasi ±\(duration))\n\n<transkrip>\n\(transcript)\n</transkrip>",
+            ]],
+        ]
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let (data, response) = try await URLSession.shared.data(for: req)
+        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard status == 200 else {
+            let msg = (json["error"] as? [String: Any])?["message"] as? String ?? String(data: data, encoding: .utf8) ?? "-"
+            throw MeetingError.api("HTTP \(status): \(msg)")
+        }
+        if json["stop_reason"] as? String == "refusal" {
+            let category = (json["stop_details"] as? [String: Any])?["category"] as? String ?? "tanpa kategori"
+            throw MeetingError.refused(category)
+        }
+        let text = (json["content"] as? [[String: Any]] ?? [])
+            .filter { $0["type"] as? String == "text" }
+            .compactMap { $0["text"] as? String }
+            .joined()
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { throw MeetingError.api("jawaban kosong (stop_reason=\(json["stop_reason"] ?? "-"))") }
+        return text
+    }
+}
+
+// MARK: - API key di Keychain
+
+enum KeyStore {
+    private static let service = "local.calvinananda.jepret.anthropic"
+
+    static var anthropicKey: String? {
+        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
+                                kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne]
+        var out: AnyObject?
+        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let data = out as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    static func save(_ key: String) -> Bool {
+        let base: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service]
+        SecItemDelete(base as CFDictionary)
+        var add = base
+        add[kSecAttrAccount as String] = "api-key"
+        add[kSecValueData as String] = Data(key.utf8)
+        return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
+    }
+
+    /// Dialog isi API key. Mengembalikan true kalau tersimpan.
+    @MainActor
+    static func askAndSave() -> Bool {
+        let alert = NSAlert()
+        alert.messageText = "API key Anthropic"
+        alert.informativeText = "Dipakai untuk merangkum meeting dengan Claude. Disimpan di Keychain Mac, tidak ditulis ke file.\nBuat di console.anthropic.com → API Keys."
+        let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
+        field.placeholderString = KeyStore.anthropicKey == nil ? "sk-ant-…" : "•••••• (sudah ada — isi untuk mengganti)"
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Simpan")
+        alert.addButton(withTitle: "Batal")
+        NSApp.activate(ignoringOtherApps: true)
+        alert.window.initialFirstResponder = field
+        guard alert.runModal() == .alertFirstButtonReturn else { return false }
+        let key = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return false }
+        return save(key)
+    }
+}
+
+// MARK: - Potong bagian bersuara
+
+/// Deteksi bagian yang ada suaranya dari energi per 30 ms (ambang menyesuaikan derau ruangan),
+/// lalu gabungkan jadi potongan ≤ 25 detik. Jeda > 2 detik memulai potongan baru dan heningnya dibuang.
+enum SpeechChunker {
+    struct Chunk { let start: Double; let url: URL }
+
+    static let frame = 480                 // 30 ms @ 16 kHz
+    static let maxChunk = 25.0             // Whisper bekerja per jendela 30 detik
+    static let splitGap = 2.0
+    static let pad = 0.3
+
+    static func split(wav: URL, into dir: URL) throws -> [Chunk] {
+        let file = try AVAudioFile(forReading: wav, commonFormat: .pcmFormatFloat32, interleaved: false)
+        let rate = file.processingFormat.sampleRate
+        let frameDur = Double(frame) / rate
+
+        // 1. Energi (dB) per frame, dibaca bertahap supaya meeting panjang tidak memakan RAM.
+        var db: [Float] = []
+        guard let buf = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(frame * 1000)) else { return [] }
+        while file.framePosition < file.length {
+            try file.read(into: buf)
+            guard buf.frameLength > 0, let ch = buf.floatChannelData?[0] else { break }
+            var i = 0
+            while i < Int(buf.frameLength) {
+                let n = min(frame, Int(buf.frameLength) - i)
+                var sum: Float = 0
+                for j in 0..<n { sum += ch[i + j] * ch[i + j] }
+                db.append(10 * log10(max(sum / Float(n), 1e-10)))
+                i += frame
+            }
+        }
+        guard !db.isEmpty else { return [] }
+
+        // 2. Ambang: 12 dB di atas derau (persentil 20), minimal -50 dBFS.
+        let floor = db.sorted()[db.count / 5]
+        let threshold = max(floor + 12, -50)
+        var regions: [(Double, Double)] = []
+        var runStart: Int?
+        for (i, v) in db.enumerated() {
+            if v > threshold { if runStart == nil { runStart = i } }
+            else if let s = runStart { regions.append((Double(s) * frameDur, Double(i) * frameDur)); runStart = nil }
+        }
+        if let s = runStart { regions.append((Double(s) * frameDur, Double(db.count) * frameDur)) }
+        // Buang letupan pendek (klik, ketukan) < 0,25 detik.
+        regions = regions.filter { $0.1 - $0.0 >= 0.25 }
+
+        // 3. Gabung jadi potongan.
+        var spans: [(Double, Double)] = []
+        for r in regions {
+            if var last = spans.last, r.0 - last.1 <= splitGap, r.1 - last.0 <= maxChunk {
+                last.1 = r.1
+                spans[spans.count - 1] = last
+            } else if r.1 - r.0 > maxChunk {
+                // Bicara nonstop > 25 detik: belah rata.
+                var s = r.0
+                while s < r.1 { spans.append((s, min(s + maxChunk, r.1))); s += maxChunk }
+            } else {
+                spans.append(r)
+            }
+        }
+
+        // 4. Tulis tiap potongan sebagai WAV 16 kHz.
+        let total = Double(file.length) / rate
+        var chunks: [Chunk] = []
+        for (i, span) in spans.enumerated() {
+            let start = max(0, span.0 - pad), end = min(total, span.1 + pad)
+            let count = AVAudioFrameCount((end - start) * rate)
+            guard count > 0, let piece = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: count) else { continue }
+            file.framePosition = AVAudioFramePosition(start * rate)
+            try file.read(into: piece, frameCount: count)
+            let url = dir.appendingPathComponent(String(format: "c%05d.wav", i))
+            let out = try AVAudioFile(forWriting: url, settings: [
+                AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: rate, AVNumberOfChannelsKey: 1,
+                AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false,
+            ], commonFormat: .pcmFormatFloat32, interleaved: false)
+            try out.write(from: piece)
+            chunks.append(Chunk(start: start, url: url))
+        }
+        return chunks
+    }
+}

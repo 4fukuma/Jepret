@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 
 // Jepret — pengganti Lightshot untuk Mac Apple Silicon.
 // `Jepret --selftest <out.png>` merender anotasi contoh tanpa butuh izin rekam layar.
@@ -31,6 +32,56 @@ MainActor.assumeIsolated {
         NSApplication.shared.setActivationPolicy(.accessory)
         RecordTest.run(path: CommandLine.arguments[2], quality: q, seconds: Double(CommandLine.arguments[4]) ?? 10,
                        fps: CommandLine.arguments.count >= 6 ? Int(CommandLine.arguments[5]) ?? 30 : 30)
+        NSApplication.shared.run()
+    }
+
+    // `--meeting-process <folder> [--no-summary]`: transkrip (+ rangkum) folder meeting, hasil ke <folder>/tes-hasil.txt.
+    if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--meeting-process" {
+        let folder = URL(fileURLWithPath: CommandLine.arguments[2])
+        let summarize = !CommandLine.arguments.contains("--no-summary")
+        Task {
+            let began = Date()
+            var line: String
+            do {
+                let url = try await MeetingProcessor.process(folder: folder, summarize: summarize)
+                line = "OK \(url.lastPathComponent) waktu=\(Int(Date().timeIntervalSince(began)))s"
+            } catch {
+                line = "ERROR \(error.localizedDescription)"
+            }
+            try? line.write(to: folder.appendingPathComponent("tes-hasil.txt"), atomically: true, encoding: .utf8)
+            exit(0)
+        }
+        NSApplication.shared.setActivationPolicy(.prohibited)
+        NSApplication.shared.run()
+    }
+
+    // `--meeting-record-test <folder> <detik> [mic]`: rekam suara meeting N detik, laporan ke <folder>/tes-rekam.txt.
+    if CommandLine.arguments.count >= 4, CommandLine.arguments[1] == "--meeting-record-test" {
+        let folder = URL(fileURLWithPath: CommandLine.arguments[2])
+        let seconds = Double(CommandLine.arguments[3]) ?? 10
+        let useMic = CommandLine.arguments.contains("mic")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        Task { @MainActor in
+            let rec = MeetingRecorder()
+            var lines: [String] = []
+            do {
+                try await rec.start(folder: folder, useMic: useMic)
+                try await Task.sleep(nanoseconds: UInt64(seconds * 1e9))
+                _ = await rec.stop()
+                for name in [Meeting.othersFile, Meeting.mineFile] {
+                    let url = folder.appendingPathComponent(name)
+                    guard let f = try? AVAudioFile(forReading: url) else { lines.append("\(name): tidak ada"); continue }
+                    let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
+                    lines.append(String(format: "%@: durasi=%.1fs ukuran=%dKB", name, Double(f.length) / f.fileFormat.sampleRate, size / 1024))
+                }
+                lines.insert("OK mic=\(rec.micEnabled)", at: 0)
+            } catch {
+                lines.append("ERROR \(error.localizedDescription)")
+            }
+            try? lines.joined(separator: "\n").write(to: folder.appendingPathComponent("tes-rekam.txt"), atomically: true, encoding: .utf8)
+            exit(0)
+        }
+        NSApplication.shared.setActivationPolicy(.accessory)
         NSApplication.shared.run()
     }
 

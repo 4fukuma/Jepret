@@ -10,6 +10,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var menu: NSMenu!
     private var recordTimer: Timer?
     private let capture = CaptureController()
+    private let meeting = MeetingRecorder()
+    private var meetingHotKey: HotKey?
+    private var meetingBusy = false
     private var loginItem: NSMenuItem!
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -30,6 +33,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         folder.target = self
         menu.addItem(folder)
         menu.addItem(.separator())
+        let meet = NSMenuItem(title: "Rekam meeting + rangkum", action: #selector(toggleMeeting), keyEquivalent: "0")
+        meet.keyEquivalentModifierMask = [.command, .shift]
+        meet.target = self
+        menu.addItem(meet)
+        for (title, sel) in [("Proses ulang meeting…", #selector(reprocessMeeting)),
+                             ("Buka folder meeting", #selector(openMeetings)),
+                             ("Atur API key Anthropic…", #selector(setAPIKey))] {
+            let item = NSMenuItem(title: title, action: sel, keyEquivalent: "")
+            item.target = self
+            menu.addItem(item)
+        }
+        menu.addItem(.separator())
         loginItem = NSMenuItem(title: "Buka saat login", action: #selector(toggleLogin), keyEquivalent: "")
         loginItem.target = self
         menu.addItem(loginItem)
@@ -47,6 +62,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // ⌘⇧9 = rekam layar; tekan lagi untuk berhenti.
         recordHotKey = HotKey(keyCode: UInt32(kVK_ANSI_9), modifiers: UInt32(cmdKey | shiftKey)) { [weak self] in
             self?.toggleRecord()
+        }
+        // ⌘⇧0 = rekam meeting (suara saja); tekan lagi untuk berhenti lalu dirangkum.
+        meetingHotKey = HotKey(keyCode: UInt32(kVK_ANSI_0), modifiers: UInt32(cmdKey | shiftKey)) { [weak self] in
+            self?.toggleMeeting()
         }
         capture.onRecordingChange = { [weak self] recording in self?.recordingChanged(recording) }
         NSLog("Jepret: status item=%@ hotkey ⌘9 terdaftar=%@ izin rekam layar=%@",
@@ -97,32 +116,124 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// Saat merekam: ikon merah + timer, dan klik ikon = berhenti.
     private func recordingChanged(_ recording: Bool) {
-        recordTimer?.invalidate()
-        recordTimer = nil
-        guard recording else {
-            statusItem.menu = menu
-            statusItem.button?.action = nil
-            showIdleIcon()
-            return
+        if recording {
+            showRecording(symbol: "record.circle.fill", tip: "Klik untuk berhenti merekam (⌘⇧9)",
+                          stop: #selector(stopRecord)) { [weak self] in self?.capture.recorder.startedAt }
+        } else {
+            showIdle()
         }
+    }
+
+    private var startedAt: () -> Date? = { nil }
+
+    private func showRecording(symbol: String, tip: String, stop: Selector, startedAt: @escaping () -> Date?) {
+        recordTimer?.invalidate()
+        self.startedAt = startedAt
         statusItem.menu = nil
         statusItem.button?.target = self
-        statusItem.button?.action = #selector(stopRecord)
-        statusItem.button?.image = NSImage(systemSymbolName: "record.circle.fill", accessibilityDescription: "Berhenti merekam")?
+        statusItem.button?.action = stop
+        statusItem.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: tip)?
             .withSymbolConfiguration(.init(paletteColors: [.systemRed]))
         statusItem.button?.imagePosition = .imageLeading
-        statusItem.button?.toolTip = "Klik untuk berhenti merekam (⌘⇧9)"
+        statusItem.button?.toolTip = tip
         updateTimer()
         recordTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.updateTimer() }
         }
     }
 
-    private func updateTimer() {
-        guard let start = capture.recorder.startedAt else { return }
-        let s = Int(Date().timeIntervalSince(start))
-        statusItem.button?.title = String(format: " %d:%02d", s / 60, s % 60)
+    private func showIdle() {
+        recordTimer?.invalidate()
+        recordTimer = nil
+        statusItem.menu = menu
+        statusItem.button?.action = nil
+        statusItem.button?.toolTip = nil
+        showIdleIcon()
     }
+
+    private func updateTimer() {
+        guard let start = startedAt() else { return }
+        let s = Int(Date().timeIntervalSince(start))
+        statusItem.button?.title = s >= 3600 ? String(format: " %d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
+                                             : String(format: " %d:%02d", s / 60, s % 60)
+    }
+
+    // MARK: - Meeting
+
+    @objc private func toggleMeeting() {
+        if meeting.isRecording { stopMeeting(); return }
+        guard !capture.recorder.isRecording, !meetingBusy else { return }
+        Task { @MainActor in
+            do {
+                try await meeting.start()
+                showRecording(symbol: "mic.circle.fill", tip: "Merekam meeting — klik untuk berhenti & rangkum (⌘⇧0)",
+                              stop: #selector(stopMeeting)) { [weak self] in self?.meeting.startedAt }
+                if !meeting.micEnabled {
+                    let a = NSAlert()
+                    a.messageText = "Mikrofon tidak ikut direkam"
+                    a.informativeText = "Izin mikrofon untuk Jepret belum diberikan, jadi hanya suara peserta yang terekam. Aktifkan di Pengaturan Sistem → Privasi & Keamanan → Mikrofon untuk meeting berikutnya."
+                    NSApp.activate(ignoringOtherApps: true)
+                    a.runModal()
+                }
+            } catch {
+                Permission.handle(error)
+            }
+        }
+    }
+
+    @objc private func stopMeeting() {
+        Task { @MainActor in
+            guard let folder = await meeting.stop() else { showIdle(); return }
+            showIdle()
+            processMeeting(folder)
+        }
+    }
+
+    private func processMeeting(_ folder: URL) {
+        var summarize = true
+        if KeyStore.anthropicKey == nil {
+            summarize = KeyStore.askAndSave()
+        }
+        meetingBusy = true
+        statusItem.button?.image = NSImage(systemSymbolName: "waveform", accessibilityDescription: "Memproses meeting")
+        statusItem.button?.imagePosition = .imageLeading
+        statusItem.button?.title = " Transkrip…"
+        Task { @MainActor in
+            defer { meetingBusy = false; showIdleIcon() }
+            do {
+                let url = try await MeetingProcessor.process(folder: folder, summarize: summarize) { text in
+                    DispatchQueue.main.async { [weak self] in self?.statusItem.button?.title = " " + text }
+                }
+                NSSound(named: "Glass")?.play()
+                NSWorkspace.shared.open(url)
+            } catch {
+                NSLog("Jepret: proses meeting gagal: %@", error.localizedDescription)
+                let a = NSAlert()
+                a.messageText = "Rangkuman meeting gagal"
+                a.informativeText = error.localizedDescription + "\n\nRekaman suaranya aman di folder meeting. Coba lagi lewat menu → Proses ulang meeting…"
+                a.addButton(withTitle: "Buka folder")
+                a.addButton(withTitle: "Tutup")
+                NSApp.activate(ignoringOtherApps: true)
+                if a.runModal() == .alertFirstButtonReturn { NSWorkspace.shared.open(folder) }
+            }
+        }
+    }
+
+    @objc private func reprocessMeeting() {
+        guard !meetingBusy, !meeting.isRecording else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.directoryURL = Meeting.baseFolder
+        panel.message = "Pilih folder meeting yang mau ditranskrip & dirangkum ulang"
+        NSApp.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        processMeeting(url)
+    }
+
+    @objc private func openMeetings() { NSWorkspace.shared.open(Meeting.baseFolder) }
+
+    @objc private func setAPIKey() { _ = KeyStore.askAndSave() }
 
     @objc private func toggleLogin() {
         do {
