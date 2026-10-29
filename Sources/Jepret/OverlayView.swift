@@ -1,0 +1,385 @@
+import AppKit
+
+/// Layar beku satu monitor: pilih area, coret, lalu salin/simpan.
+final class OverlayView: NSView, NSTextFieldDelegate {
+    let image: CGImage
+    let scale: CGFloat
+    private let screenImage: NSImage
+    weak var controller: CaptureController?
+
+    var selection: NSRect?
+    var annotations: [Annotation] = []
+    private var current: Annotation?
+
+    var tool: Tool = .select { didSet { toolbar.refresh() } }
+    var color: NSColor = .systemRed { didSet { toolbar.refresh() } }
+    var lineWidth: CGFloat = 3 { didSet { toolbar.refresh() } }
+
+    private enum Drag {
+        case none
+        case creating(start: NSPoint)
+        case moving(start: NSPoint, original: NSRect)
+        case resizing(handle: Int, original: NSRect)
+        case drawing
+    }
+    private var drag: Drag = .none
+
+    private lazy var toolbar = Toolbar(overlay: self)
+    private var textField: NSTextField?
+
+    init(frame: NSRect, image: CGImage, scale: CGFloat) {
+        self.image = image
+        self.scale = scale
+        self.screenImage = NSImage(cgImage: image, size: frame.size)
+        super.init(frame: frame)
+        addSubview(toolbar)
+        toolbar.isHidden = true
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var acceptsFirstResponder: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .crosshair)
+    }
+
+    // MARK: - Gambar
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSGraphicsContext.current?.imageInterpolation = .high
+        screenImage.draw(in: bounds)
+
+        let dim = NSBezierPath(rect: bounds)
+        if let sel = selection {
+            dim.appendRect(sel)
+            dim.windingRule = .evenOdd
+        }
+        NSColor.black.withAlphaComponent(0.45).setFill()
+        dim.fill()
+
+        guard let sel = selection else {
+            drawHint("Seret untuk memilih area  ·  Esc untuk batal", at: NSPoint(x: bounds.midX, y: bounds.midY))
+            return
+        }
+
+        NSGraphicsContext.saveGraphicsState()
+        NSBezierPath(rect: sel).addClip()
+        annotations.forEach { $0.draw() }
+        current?.draw()
+        NSGraphicsContext.restoreGraphicsState()
+
+        let border = NSBezierPath(rect: sel.insetBy(dx: -0.5, dy: -0.5))
+        border.lineWidth = 1
+        border.setLineDash([4, 3], count: 2, phase: 0)
+        NSColor.white.setStroke()
+        border.stroke()
+
+        for h in handleRects(for: sel) {
+            NSColor.white.setFill()
+            NSBezierPath(rect: h).fill()
+            NSColor.black.withAlphaComponent(0.6).setStroke()
+            NSBezierPath(rect: h).stroke()
+        }
+
+        let label = "\(Int(sel.width * scale)) × \(Int(sel.height * scale))"
+        var labelPoint = NSPoint(x: sel.minX, y: sel.maxY + 6)
+        if labelPoint.y > bounds.maxY - 22 { labelPoint.y = sel.maxY - 24 }
+        drawBadge(label, at: labelPoint)
+    }
+
+    private func drawHint(_ text: String, at center: NSPoint) {
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 15, weight: .medium),
+            .foregroundColor: NSColor.white,
+        ]
+        let size = (text as NSString).size(withAttributes: attrs)
+        let box = NSRect(x: center.x - size.width / 2 - 14, y: center.y - size.height / 2 - 8,
+                         width: size.width + 28, height: size.height + 16)
+        NSColor.black.withAlphaComponent(0.6).setFill()
+        NSBezierPath(roundedRect: box, xRadius: 8, yRadius: 8).fill()
+        (text as NSString).draw(at: NSPoint(x: box.minX + 14, y: box.minY + 8), withAttributes: attrs)
+    }
+
+    private func drawBadge(_ text: String, at origin: NSPoint) {
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium),
+            .foregroundColor: NSColor.white,
+        ]
+        let size = (text as NSString).size(withAttributes: attrs)
+        let box = NSRect(x: origin.x, y: origin.y, width: size.width + 12, height: size.height + 6)
+        NSColor.black.withAlphaComponent(0.7).setFill()
+        NSBezierPath(roundedRect: box, xRadius: 4, yRadius: 4).fill()
+        (text as NSString).draw(at: NSPoint(x: box.minX + 6, y: box.minY + 3), withAttributes: attrs)
+    }
+
+    private func handleRects(for r: NSRect) -> [NSRect] {
+        let s: CGFloat = 7
+        let pts = [
+            NSPoint(x: r.minX, y: r.minY), NSPoint(x: r.midX, y: r.minY), NSPoint(x: r.maxX, y: r.minY),
+            NSPoint(x: r.maxX, y: r.midY),
+            NSPoint(x: r.maxX, y: r.maxY), NSPoint(x: r.midX, y: r.maxY), NSPoint(x: r.minX, y: r.maxY),
+            NSPoint(x: r.minX, y: r.midY),
+        ]
+        return pts.map { NSRect(x: $0.x - s / 2, y: $0.y - s / 2, width: s, height: s) }
+    }
+
+    // MARK: - Mouse
+
+    override func mouseDown(with event: NSEvent) {
+        commitText()
+        let p = convert(event.locationInWindow, from: nil)
+
+        if let sel = selection {
+            if let h = handleRects(for: sel).firstIndex(where: { $0.insetBy(dx: -5, dy: -5).contains(p) }) {
+                drag = .resizing(handle: h, original: sel)
+                return
+            }
+            if sel.contains(p) {
+                switch tool {
+                case .select:
+                    drag = .moving(start: p, original: sel)
+                case .text:
+                    beginText(at: p)
+                default:
+                    current = Annotation(tool: tool, points: [p], color: color, width: lineWidth)
+                    drag = .drawing
+                }
+                return
+            }
+        }
+
+        // Klik di luar area: mulai pilih area baru.
+        selection = nil
+        annotations.removeAll()
+        toolbar.isHidden = true
+        drag = .creating(start: p)
+        needsDisplay = true
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        let p = clamp(convert(event.locationInWindow, from: nil))
+        switch drag {
+        case .none:
+            return
+        case .creating(let start):
+            selection = rounded(NSRect(x: min(start.x, p.x), y: min(start.y, p.y),
+                                       width: abs(p.x - start.x), height: abs(p.y - start.y)))
+        case .moving(let start, let original):
+            var r = original.offsetBy(dx: p.x - start.x, dy: p.y - start.y)
+            r.origin.x = min(max(r.origin.x, bounds.minX), bounds.maxX - r.width)
+            r.origin.y = min(max(r.origin.y, bounds.minY), bounds.maxY - r.height)
+            selection = rounded(r)
+        case .resizing(let handle, let original):
+            selection = rounded(resize(original, handle: handle, to: p))
+        case .drawing:
+            guard var a = current else { return }
+            if a.tool == .pen || a.tool == .marker {
+                a.points.append(p)
+            } else {
+                a.points = [a.points[0], p]
+            }
+            current = a
+        }
+        layoutToolbar()
+        needsDisplay = true
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        switch drag {
+        case .creating:
+            if let sel = selection, sel.width < 4 || sel.height < 4 {
+                selection = nil
+            }
+        case .drawing:
+            if let a = current { annotations.append(a) }
+            current = nil
+        default:
+            break
+        }
+        drag = .none
+        layoutToolbar()
+        needsDisplay = true
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        let delta = event.scrollingDeltaY
+        guard abs(delta) > 0.5 else { return }
+        lineWidth = min(30, max(1, lineWidth + (delta > 0 ? 1 : -1)))
+    }
+
+    private func clamp(_ p: NSPoint) -> NSPoint {
+        NSPoint(x: min(max(p.x, bounds.minX), bounds.maxX), y: min(max(p.y, bounds.minY), bounds.maxY))
+    }
+
+    /// Bulatkan ke titik utuh supaya potongan piksel tidak kabur.
+    private func rounded(_ r: NSRect) -> NSRect {
+        NSRect(x: r.minX.rounded(), y: r.minY.rounded(), width: r.width.rounded(), height: r.height.rounded())
+    }
+
+    private func resize(_ r: NSRect, handle: Int, to p: NSPoint) -> NSRect {
+        var minX = r.minX, maxX = r.maxX, minY = r.minY, maxY = r.maxY
+        switch handle {
+        case 0: minX = p.x; minY = p.y
+        case 1: minY = p.y
+        case 2: maxX = p.x; minY = p.y
+        case 3: maxX = p.x
+        case 4: maxX = p.x; maxY = p.y
+        case 5: maxY = p.y
+        case 6: minX = p.x; maxY = p.y
+        case 7: minX = p.x
+        default: break
+        }
+        return NSRect(x: min(minX, maxX), y: min(minY, maxY), width: abs(maxX - minX), height: abs(maxY - minY))
+    }
+
+    // MARK: - Teks
+
+    private func beginText(at p: NSPoint) {
+        let font = Annotation.font(forWidth: lineWidth)
+        let height = ceil(font.ascender - font.descender + font.leading) + 4
+        let field = NSTextField(frame: NSRect(x: p.x, y: p.y - height / 2, width: 60, height: height))
+        field.font = font
+        field.textColor = color
+        field.isBordered = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.isEditable = true
+        field.usesSingleLineMode = true
+        field.delegate = self
+        field.target = self
+        field.action = #selector(textEntered(_:))
+        addSubview(field)
+        window?.makeFirstResponder(field)
+        textField = field
+    }
+
+    func controlTextDidChange(_ obj: Notification) {
+        guard let field = textField else { return }
+        let w = (field.stringValue as NSString).size(withAttributes: [.font: field.font as Any]).width
+        field.setFrameSize(NSSize(width: max(60, w + 16), height: field.frame.height))
+    }
+
+    @objc private func textEntered(_ sender: NSTextField) {
+        commitText()
+    }
+
+    private func commitText() {
+        guard let field = textField else { return }
+        textField = nil
+        let text = field.stringValue.trimmingCharacters(in: .whitespaces)
+        if !text.isEmpty {
+            var a = Annotation(tool: .text, points: [field.frame.origin], color: color, width: lineWidth)
+            a.text = text
+            // draw(in:) rata atas; sel teks AppKit punya inset ±2 pt di kiri.
+            // Kotak diperlebar ke kanan & bawah saja supaya posisi atasnya tetap.
+            let f = field.frame
+            a.textRect = NSRect(x: f.minX + 2, y: f.minY - 20, width: f.width + 200, height: f.height + 20)
+            annotations.append(a)
+        }
+        field.removeFromSuperview()
+        window?.makeFirstResponder(self)
+        needsDisplay = true
+    }
+
+    private func cancelText() {
+        textField?.removeFromSuperview()
+        textField = nil
+        window?.makeFirstResponder(self)
+    }
+
+    // MARK: - Keyboard
+
+    override func cancelOperation(_ sender: Any?) {
+        if textField != nil { cancelText() } else { controller?.cancel() }
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard textField == nil, event.modifierFlags.contains(.command) else {
+            return super.performKeyEquivalent(with: event)
+        }
+        switch event.charactersIgnoringModifiers?.lowercased() {
+        case "c": finish(.copy); return true
+        case "s": finish(.save); return true
+        case "z": undo(); return true
+        default: return super.performKeyEquivalent(with: event)
+        }
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53 { cancelOperation(nil); return }               // Esc
+        if event.keyCode == 36 || event.keyCode == 76 { finish(.copy); return } // Enter
+        switch event.charactersIgnoringModifiers?.lowercased() {
+        case "v": tool = .select
+        case "p": tool = .pen
+        case "l": tool = .line
+        case "a": tool = .arrow
+        case "r": tool = .rect
+        case "m": tool = .marker
+        case "t": tool = .text
+        default: super.keyDown(with: event)
+        }
+    }
+
+    // MARK: - Aksi
+
+    func undo() {
+        guard !annotations.isEmpty else { return }
+        annotations.removeLast()
+        needsDisplay = true
+    }
+
+    func finish(_ action: CaptureController.Action) {
+        commitText()
+        guard let sel = selection, let output = renderSelection() else { return }
+        controller?.finish(output, pointSize: sel.size, action: action)
+    }
+
+    /// Potong piksel asli lalu gambar anotasi di atasnya pada resolusi penuh.
+    func renderSelection() -> CGImage? {
+        guard let sel = selection, sel.width >= 1, sel.height >= 1 else { return nil }
+        let pxW = Int((sel.width * scale).rounded()), pxH = Int((sel.height * scale).rounded())
+        let space = image.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!
+        guard let ctx = CGContext(data: nil, width: pxW, height: pxH, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+
+        let crop = CGRect(x: sel.minX * scale, y: (bounds.height - sel.maxY) * scale,
+                          width: CGFloat(pxW), height: CGFloat(pxH)).integral
+        if let piece = image.cropping(to: crop) {
+            ctx.draw(piece, in: CGRect(x: 0, y: 0, width: pxW, height: pxH))
+        }
+
+        ctx.scaleBy(x: scale, y: scale)
+        ctx.translateBy(x: -sel.minX, y: -sel.minY)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+        annotations.forEach { $0.draw() }
+        NSGraphicsContext.restoreGraphicsState()
+        return ctx.makeImage()
+    }
+
+    // MARK: - Toolbar
+
+    private func layoutToolbar() {
+        guard let sel = selection, case .none = drag else {
+            if case .drawing = drag { return }
+            toolbar.isHidden = selection == nil || isCreating
+            return
+        }
+        let size = toolbar.fittingSize
+        var x = sel.maxX - size.width
+        x = min(max(x, bounds.minX + 6), bounds.maxX - size.width - 6)
+        var y = sel.minY - size.height - 8
+        if y < bounds.minY + 6 { y = sel.maxY + 8 }
+        if y + size.height > bounds.maxY - 6 { y = sel.minY + 8 }
+        toolbar.frame = NSRect(x: x, y: y, width: size.width, height: size.height)
+        toolbar.isHidden = false
+    }
+
+    private var isCreating: Bool {
+        if case .creating = drag { return true }
+        return false
+    }
+}
