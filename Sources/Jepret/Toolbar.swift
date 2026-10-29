@@ -83,6 +83,7 @@ final class Toolbar: NSView {
 
     private var audioButton: NSButton?
     private var qualityButton: NSButton?
+    private var fpsButton: NSButton?
 
     private func buildRecordControls() {
         let audio = iconButton(RecordSettings.audio.symbol, RecordSettings.audio.hint, #selector(cycleAudio))
@@ -98,6 +99,16 @@ final class Toolbar: NSView {
         quality.heightAnchor.constraint(equalToConstant: 28).isActive = true
         qualityButton = quality
         stack.addArrangedSubview(quality)
+
+        let fps = NSButton(title: "\(RecordSettings.fps)fps", target: self, action: #selector(cycleFPS))
+        fps.isBordered = false
+        fps.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+        fps.contentTintColor = NSColor(white: 0.92, alpha: 1)
+        fps.toolTip = "Frame per detik: 30 (hemat) atau 60 (lebih halus, ±1,4× lebih besar) — klik untuk ganti"
+        fps.widthAnchor.constraint(equalToConstant: 46).isActive = true
+        fps.heightAnchor.constraint(equalToConstant: 28).isActive = true
+        fpsButton = fps
+        stack.addArrangedSubview(fps)
 
         stack.addArrangedSubview(separator())
 
@@ -133,6 +144,12 @@ final class Toolbar: NSView {
         RecordSettings.quality = all[(RecordSettings.quality.rawValue + 1) % all.count]
         qualityButton?.title = RecordSettings.quality.label
         qualityButton?.toolTip = RecordSettings.quality.hint + " — klik untuk ganti"
+        window?.makeFirstResponder(overlay)
+    }
+
+    @objc private func cycleFPS() {
+        RecordSettings.fps = RecordSettings.fps == 30 ? 60 : 30
+        fpsButton?.title = "\(RecordSettings.fps)fps"
         window?.makeFirstResponder(overlay)
     }
 

@@ -81,7 +81,8 @@ final class CaptureController {
         Task { @MainActor in
             do {
                 try await recorder.start(screen: screen, rect: rect,
-                                         quality: RecordSettings.quality, audio: RecordSettings.audio)
+                                         quality: RecordSettings.quality, audio: RecordSettings.audio,
+                                         fps: RecordSettings.fps)
                 onRecordingChange?(true)
             } catch {
                 NSApp.activate(ignoringOtherApps: true)

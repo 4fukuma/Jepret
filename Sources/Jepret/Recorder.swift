@@ -63,6 +63,11 @@ enum RecordSettings {
         get { RecordQuality(rawValue: UserDefaults.standard.integer(forKey: "recQuality")) ?? .hemat }
         set { UserDefaults.standard.set(newValue.rawValue, forKey: "recQuality") }
     }
+    /// 30 atau 60. 60fps ±1,4× lebih besar (terukur: Hemat 7,3 → 10,3 MB/menit).
+    static var fps: Int {
+        get { UserDefaults.standard.integer(forKey: "recFPS") == 60 ? 60 : 30 }
+        set { UserDefaults.standard.set(newValue == 60 ? 60 : 30, forKey: "recFPS") }
+    }
     static var audio: RecordAudio {
         get { RecordAudio(rawValue: UserDefaults.standard.integer(forKey: "recAudio")) ?? .none }
         set { UserDefaults.standard.set(newValue.rawValue, forKey: "recAudio") }
