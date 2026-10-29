@@ -1,8 +1,10 @@
 #!/bin/zsh
-# Build Jepret.app (Apple Silicon) → build/Jepret.app, tanda tangan ad-hoc.
+# Build Jepret.app (Apple Silicon) → build/Jepret.app.
+# Ditandatangani sertifikat lokal "Jepret Local Signing" (Keychain login) supaya izin
+# Rekam Layar macOS tetap berlaku antar build. Tanpa sertifikat → ad-hoc (izin hilang tiap build).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-VERSION="1.0.0"
+VERSION="1.1.0"
 APP="build/Jepret.app"
 
 swift build -c release --arch arm64
@@ -36,6 +38,13 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-codesign --force --sign - "$APP"
+IDENTITY="Jepret Local Signing"
+if security find-certificate -c "$IDENTITY" >/dev/null 2>&1; then
+  codesign --force --sign "$IDENTITY" "$APP"
+else
+  echo "PERINGATAN: sertifikat '$IDENTITY' tidak ada, pakai ad-hoc (izin Rekam Layar akan diminta ulang)."
+  codesign --force --sign - "$APP"
+fi
 codesign --verify --verbose=1 "$APP"
+codesign -dr - "$APP" 2>&1 | grep designated
 echo "OK → $APP"

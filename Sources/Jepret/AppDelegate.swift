@@ -16,31 +16,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let menu = NSMenu()
         menu.delegate = self
         let shot = NSMenuItem(title: "Ambil screenshot", action: #selector(takeShot), keyEquivalent: "9")
-        shot.keyEquivalentModifierMask = [.command, .shift]
+        shot.keyEquivalentModifierMask = [.command]
         shot.target = self
         menu.addItem(shot)
         menu.addItem(.separator())
         loginItem = NSMenuItem(title: "Buka saat login", action: #selector(toggleLogin), keyEquivalent: "")
         loginItem.target = self
         menu.addItem(loginItem)
-        let perm = NSMenuItem(title: "Izin Rekam Layar…", action: #selector(openPermission), keyEquivalent: "")
+        let perm = NSMenuItem(title: "Perbaiki izin Rekam Layar…", action: #selector(openPermission), keyEquivalent: "")
         perm.target = self
         menu.addItem(perm)
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Keluar Jepret", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         statusItem.menu = menu
 
-        // ⌘⇧9 = shortcut bawaan Lightshot di Mac, jadi kebiasaan lama tetap jalan.
-        hotKey = HotKey(keyCode: UInt32(kVK_ANSI_9), modifiers: UInt32(cmdKey | shiftKey)) { [weak self] in
+        // ⌘9 = shortcut Lightshot di Mac ini (dibaca dari pengaturannya), jadi kebiasaan lama tetap jalan.
+        hotKey = HotKey(keyCode: UInt32(kVK_ANSI_9), modifiers: UInt32(cmdKey)) { [weak self] in
             self?.capture.start()
         }
-        NSLog("Jepret: status item=%@ hotkey ⌘⇧9 terdaftar=%@ izin rekam layar=%@",
+        NSLog("Jepret: status item=%@ hotkey ⌘9 terdaftar=%@ izin rekam layar=%@",
               statusItem.button == nil ? "gagal" : "ok",
               hotKey?.registered == true ? "ya" : "tidak",
               CGPreflightScreenCaptureAccess() ? "ya" : "belum")
         if hotKey?.registered == false {
             let alert = NSAlert()
-            alert.messageText = "Shortcut ⌘⇧9 sedang dipakai aplikasi lain"
+            alert.messageText = "Shortcut ⌘9 sedang dipakai aplikasi lain"
             alert.informativeText = "Kemungkinan Lightshot masih jalan. Tutup Lightshot, lalu buka ulang Jepret. Sementara itu, ambil screenshot dari ikon di menu bar."
             alert.runModal()
         }
@@ -71,5 +71,5 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    @objc private func openPermission() { Permission.open() }
+    @objc private func openPermission() { Permission.resetAndRequest() }
 }

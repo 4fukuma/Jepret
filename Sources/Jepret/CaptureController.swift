@@ -38,7 +38,7 @@ final class CaptureController {
             do {
                 show(try await Capturer.captureAll())
             } catch {
-                Permission.showAlert()
+                Permission.handle(error)
             }
         }
     }
@@ -127,19 +127,58 @@ enum Output {
 }
 
 enum Permission {
-    static func showAlert() {
+    /// Izin Rekam Layar macOS terikat ke tanda tangan build. Toggle di Pengaturan bisa
+    /// tampak "nyala" padahal milik build lama, jadi tawarkan reset + minta ulang.
+    static func handle(_ error: Error) {
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
-        alert.messageText = "Jepret butuh izin Rekam Layar"
-        alert.informativeText = "Buka Pengaturan Sistem → Privasi & Keamanan → Rekam Layar & Audio Sistem, nyalakan Jepret, lalu buka ulang Jepret."
+        if CGPreflightScreenCaptureAccess() {
+            let ns = error as NSError
+            alert.messageText = "Gagal mengambil screenshot"
+            alert.informativeText = "\(ns.localizedDescription) (\(ns.domain) \(ns.code))\n\nKalau izin baru saja dinyalakan, buka ulang Jepret."
+            alert.addButton(withTitle: "Buka Ulang Jepret")
+            alert.addButton(withTitle: "Tutup")
+            if alert.runModal() == .alertFirstButtonReturn { relaunch() }
+            return
+        }
+        alert.messageText = "Izin Rekam Layar untuk Jepret belum aktif"
+        alert.informativeText = """
+        Kalau di Pengaturan Jepret sudah tampak nyala, itu izin untuk versi Jepret sebelumnya.
+
+        Klik "Reset Izin": Jepret menghapus izin lamanya lalu meminta ulang. Nyalakan Jepret di \
+        Pengaturan, lalu pilih "Keluar & Buka Ulang" kalau macOS menawarkannya.
+        """
+        alert.addButton(withTitle: "Reset Izin")
         alert.addButton(withTitle: "Buka Pengaturan")
         alert.addButton(withTitle: "Nanti")
-        if alert.runModal() == .alertFirstButtonReturn { open() }
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: resetAndRequest()
+        case .alertSecondButtonReturn: open()
+        default: break
+        }
+    }
+
+    static func resetAndRequest() {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
+        p.arguments = ["reset", "ScreenCapture", Bundle.main.bundleIdentifier ?? "local.calvinananda.jepret"]
+        try? p.run()
+        p.waitUntilExit()
+        CGRequestScreenCaptureAccess()
+        open()
     }
 
     static func open() {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
             NSWorkspace.shared.open(url)
         }
+    }
+
+    static func relaunch() {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/sh")
+        p.arguments = ["-c", "sleep 1; /usr/bin/open \"\(Bundle.main.bundlePath)\""]
+        try? p.run()
+        NSApp.terminate(nil)
     }
 }
