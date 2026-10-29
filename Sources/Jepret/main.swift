@@ -26,6 +26,13 @@ MainActor.assumeIsolated {
         NSApplication.shared.run()
     }
 
+    if CommandLine.arguments.count >= 5, CommandLine.arguments[1] == "--record-test" {
+        let q: RecordQuality = ["hemat": .hemat, "standar": .standar, "tajam": .tajam][CommandLine.arguments[3]] ?? .hemat
+        NSApplication.shared.setActivationPolicy(.accessory)
+        RecordTest.run(path: CommandLine.arguments[2], quality: q, seconds: Double(CommandLine.arguments[4]) ?? 10)
+        NSApplication.shared.run()
+    }
+
     let app = NSApplication.shared
     let delegate = AppDelegate()
     app.delegate = delegate

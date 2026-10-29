@@ -1,0 +1,305 @@
+import AppKit
+import AVFoundation
+import ScreenCaptureKit
+
+enum CaptureMode { case shot, record }
+
+enum RecordQuality: Int, CaseIterable {
+    case hemat, standar, tajam
+
+    var label: String {
+        switch self {
+        case .hemat: return "Hemat"
+        case .standar: return "Standar"
+        case .tajam: return "Tajam"
+        }
+    }
+
+    var hint: String {
+        switch self {
+        case .hemat: return "Hemat: ukuran tampilan, HEVC, file paling kecil (untuk WhatsApp)"
+        case .standar: return "Standar: ukuran tampilan, H.264, paling kompatibel"
+        case .tajam: return "Tajam: resolusi Retina penuh, file paling besar"
+        }
+    }
+
+    /// Bitrate rata-rata. Isi layar mudah dikompres, jadi bit per piksel kecil sudah cukup tajam.
+    func bitrate(width: Int, height: Int) -> Int {
+        let pixelsPerSecond = Double(width * height * 30)
+        switch self {
+        case .hemat: return Int(min(max(pixelsPerSecond * 0.025, 500_000), 1_500_000))
+        case .standar: return Int(min(max(pixelsPerSecond * 0.06, 1_500_000), 4_000_000))
+        case .tajam: return Int(min(max(pixelsPerSecond * 0.05, 4_000_000), 12_000_000))
+        }
+    }
+
+    var codec: AVVideoCodecType { self == .hemat ? .hevc : .h264 }
+}
+
+enum RecordAudio: Int, CaseIterable {
+    case none, system, mic
+
+    var symbol: String {
+        switch self {
+        case .none: return "speaker.slash"
+        case .system: return "speaker.wave.2"
+        case .mic: return "mic"
+        }
+    }
+
+    var hint: String {
+        switch self {
+        case .none: return "Tanpa suara"
+        case .system: return "Suara Mac (yang keluar dari speaker)"
+        case .mic: return "Mikrofon"
+        }
+    }
+}
+
+enum RecordSettings {
+    static var quality: RecordQuality {
+        get { RecordQuality(rawValue: UserDefaults.standard.integer(forKey: "recQuality")) ?? .hemat }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: "recQuality") }
+    }
+    static var audio: RecordAudio {
+        get { RecordAudio(rawValue: UserDefaults.standard.integer(forKey: "recAudio")) ?? .none }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: "recAudio") }
+    }
+}
+
+/// Rekam satu area layar ke MP4 lewat ScreenCaptureKit + AVAssetWriter (bitrate terkendali).
+@MainActor
+final class Recorder {
+    private var stream: SCStream?
+    private var sink: RecordingSink?
+    private var border: RecordingBorder?
+    private(set) var startedAt: Date?
+    private(set) var url: URL?
+    var isRecording: Bool { stream != nil }
+
+    /// `rect` dalam koordinat titik layar `screen` (asal kiri-bawah, seperti NSView).
+    func start(screen: NSScreen, rect: NSRect, quality: RecordQuality, audio: RecordAudio,
+               outputURL: URL? = nil, showBorder: Bool = true, excludeSelf: Bool = true) async throws {
+        guard stream == nil else { return }
+        if audio == .mic {
+            let granted = await AVCaptureDevice.requestAccess(for: .audio)
+            if !granted { throw RecorderError.micDenied }
+            guard #available(macOS 15.0, *) else { throw RecorderError.micNeedsMacOS15 }
+        }
+
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber,
+              let display = content.displays.first(where: { $0.displayID == number.uint32Value })
+        else { throw CaptureError.noDisplays }
+        // Bingkai merah & jendela Jepret lain tidak ikut terekam.
+        let me = excludeSelf ? content.applications.filter { $0.processID == getpid() } : []
+        let filter = SCContentFilter(display: display, excludingApplications: me, exceptingWindows: [])
+
+        let outScale: CGFloat = quality == .tajam ? screen.backingScaleFactor : 1
+        let width = Int(rect.width * outScale) & ~1   // encoder butuh ukuran genap
+        let height = Int(rect.height * outScale) & ~1
+        guard width >= 16, height >= 16 else { throw RecorderError.areaTooSmall }
+
+        let config = SCStreamConfiguration()
+        config.sourceRect = CGRect(x: rect.minX, y: screen.frame.height - rect.maxY, width: rect.width, height: rect.height)
+        config.width = width
+        config.height = height
+        config.minimumFrameInterval = CMTime(value: 1, timescale: 30)
+        config.showsCursor = true
+        config.queueDepth = 6
+        config.pixelFormat = kCVPixelFormatType_32BGRA
+        config.sampleRate = 48_000
+        config.channelCount = audio == .mic ? 1 : 2
+        config.capturesAudio = audio == .system
+        config.excludesCurrentProcessAudio = true
+        if #available(macOS 15.0, *), audio == .mic {
+            config.captureMicrophone = true
+        }
+
+        let fileURL = outputURL ?? Recorder.newFileURL()
+        try? FileManager.default.removeItem(at: fileURL)
+        let sink = try RecordingSink(url: fileURL, width: width, height: height,
+                                     codec: quality.codec, bitrate: quality.bitrate(width: width, height: height),
+                                     audio: audio)
+        let stream = SCStream(filter: filter, configuration: config, delegate: sink)
+        try stream.addStreamOutput(sink, type: .screen, sampleHandlerQueue: sink.queue)
+        if audio == .system {
+            try stream.addStreamOutput(sink, type: .audio, sampleHandlerQueue: sink.queue)
+        }
+        if #available(macOS 15.0, *), audio == .mic {
+            try stream.addStreamOutput(sink, type: .microphone, sampleHandlerQueue: sink.queue)
+        }
+        try await stream.startCapture()
+
+        self.stream = stream
+        self.sink = sink
+        self.url = fileURL
+        self.startedAt = Date()
+        if showBorder {
+            border = RecordingBorder(rect: rect.offsetBy(dx: screen.frame.minX, dy: screen.frame.minY))
+            border?.orderFrontRegardless()
+        }
+    }
+
+    /// Hentikan dan tutup file. Mengembalikan URL MP4 yang sudah final.
+    func stop() async -> URL? {
+        guard let stream, let sink else { return nil }
+        border?.orderOut(nil)
+        border = nil
+        try? await stream.stopCapture()
+        await sink.finish()
+        self.stream = nil
+        self.sink = nil
+        startedAt = nil
+        return sink.failed ? nil : url
+    }
+
+    static func newFileURL() -> URL {
+        let dir = FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask)[0].appendingPathComponent("Jepret")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "id_ID")
+        f.dateFormat = "yyyy-MM-dd 'jam' HH.mm.ss"
+        return dir.appendingPathComponent("Rekaman Jepret \(f.string(from: Date())).mp4")
+    }
+}
+
+enum RecorderError: LocalizedError {
+    case micDenied, micNeedsMacOS15, areaTooSmall, writerFailed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .micDenied: return "Izin mikrofon untuk Jepret belum diberikan (Pengaturan Sistem → Privasi & Keamanan → Mikrofon)."
+        case .micNeedsMacOS15: return "Rekam mikrofon butuh macOS 15 atau lebih baru."
+        case .areaTooSmall: return "Area terlalu kecil untuk direkam."
+        case .writerFailed(let msg): return "Gagal menulis video: \(msg)"
+        }
+    }
+}
+
+/// Menerima frame & audio dari SCStream di antrean sendiri, lalu menulis ke MP4.
+final class RecordingSink: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
+    let queue = DispatchQueue(label: "jepret.recording")
+    private let writer: AVAssetWriter
+    private let videoInput: AVAssetWriterInput
+    private let audioInput: AVAssetWriterInput?
+    private var sessionStarted = false
+    private var lastVideoTime = CMTime.invalid
+    private(set) var failed = false
+
+    init(url: URL, width: Int, height: Int, codec: AVVideoCodecType, bitrate: Int, audio: RecordAudio) throws {
+        writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+        var compression: [String: Any] = [
+            AVVideoAverageBitRateKey: bitrate,
+            AVVideoExpectedSourceFrameRateKey: 30,
+            AVVideoMaxKeyFrameIntervalKey: 60,
+        ]
+        if codec == .h264 { compression[AVVideoProfileLevelKey] = AVVideoProfileLevelH264HighAutoLevel }
+        videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: codec,
+            AVVideoWidthKey: width,
+            AVVideoHeightKey: height,
+            AVVideoCompressionPropertiesKey: compression,
+        ])
+        videoInput.expectsMediaDataInRealTime = true
+        writer.add(videoInput)
+
+        if audio != .none {
+            let channels = audio == .mic ? 1 : 2
+            let a = AVAssetWriterInput(mediaType: .audio, outputSettings: [
+                AVFormatIDKey: kAudioFormatMPEG4AAC,
+                AVSampleRateKey: 48_000,
+                AVNumberOfChannelsKey: channels,
+                AVEncoderBitRateKey: channels == 1 ? 64_000 : 128_000,
+            ])
+            a.expectsMediaDataInRealTime = true
+            writer.add(a)
+            audioInput = a
+        } else {
+            audioInput = nil
+        }
+
+        guard writer.startWriting() else {
+            throw RecorderError.writerFailed(writer.error?.localizedDescription ?? "tidak diketahui")
+        }
+        super.init()
+    }
+
+    func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard sampleBuffer.isValid, writer.status == .writing else { return }
+        if type == .screen {
+            // Frame "idle" (layar tidak berubah) tidak membawa gambar: lewati, file jadi kecil.
+            guard let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false)
+                    as? [[SCStreamFrameInfo: Any]],
+                  let raw = attachments.first?[.status] as? Int,
+                  SCFrameStatus(rawValue: raw) == .complete
+            else { return }
+            let time = sampleBuffer.presentationTimeStamp
+            if !sessionStarted {
+                writer.startSession(atSourceTime: time)
+                sessionStarted = true
+            }
+            if videoInput.isReadyForMoreMediaData {
+                videoInput.append(sampleBuffer)
+                lastVideoTime = time
+            }
+        } else if sessionStarted, let audioInput, audioInput.isReadyForMoreMediaData {
+            audioInput.append(sampleBuffer)
+        }
+    }
+
+    func stream(_ stream: SCStream, didStopWithError error: Error) {
+        NSLog("Jepret: rekaman berhenti karena error: %@", error.localizedDescription)
+    }
+
+    func finish() async {
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            queue.async { [self] in
+                guard sessionStarted else {
+                    writer.cancelWriting()
+                    failed = true
+                    done.resume()
+                    return
+                }
+                // Tahan frame terakhir sampai detik berhenti, walau layar diam di akhir.
+                let now = CMClockGetTime(CMClockGetHostTimeClock())
+                writer.endSession(atSourceTime: CMTimeMaximum(now, lastVideoTime))
+                videoInput.markAsFinished()
+                audioInput?.markAsFinished()
+                writer.finishWriting { [self] in
+                    if writer.status != .completed {
+                        NSLog("Jepret: gagal menutup file: %@", writer.error?.localizedDescription ?? "-")
+                        failed = true
+                    }
+                    done.resume()
+                }
+            }
+        }
+    }
+}
+
+/// Bingkai merah di sekeliling area yang sedang direkam (tidak ikut terekam, tembus klik).
+final class RecordingBorder: NSWindow {
+    init(rect: NSRect) {
+        let frame = rect.insetBy(dx: -3, dy: -3)
+        super.init(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = false
+        ignoresMouseEvents = true
+        isReleasedWhenClosed = false
+        level = .statusBar
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        contentView = BorderView(frame: NSRect(origin: .zero, size: frame.size))
+    }
+
+    private final class BorderView: NSView {
+        override func draw(_ dirtyRect: NSRect) {
+            let path = NSBezierPath(rect: bounds.insetBy(dx: 1, dy: 1))
+            path.lineWidth = 2
+            path.setLineDash([6, 4], count: 2, phase: 0)
+            NSColor.systemRed.setStroke()
+            path.stroke()
+        }
+    }
+}

@@ -1,27 +1,40 @@
 import Carbon
 
-/// Hotkey global lewat Carbon. Tidak butuh izin Aksesibilitas.
+/// Hotkey global lewat Carbon. Tidak butuh izin Aksesibilitas. Bisa lebih dari satu.
 final class HotKey {
-    private static var action: (() -> Void)?
+    private static var actions: [UInt32: () -> Void] = [:]
+    private static var handlerRef: EventHandlerRef?
+    private static var nextID: UInt32 = 1
     private var hotKeyRef: EventHotKeyRef?
-    private var handlerRef: EventHandlerRef?
+    private let id: UInt32
     private(set) var registered = false
 
     init(keyCode: UInt32, modifiers: UInt32, action: @escaping () -> Void) {
-        HotKey.action = action
-        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-        InstallEventHandler(GetApplicationEventTarget(), { _, _, _ in
-            DispatchQueue.main.async { HotKey.action?() }
-            return noErr
-        }, 1, &spec, nil, &handlerRef)
+        HotKey.installHandlerOnce()
+        id = HotKey.nextID
+        HotKey.nextID += 1
+        HotKey.actions[id] = action
 
-        let id = EventHotKeyID(signature: OSType(0x4A505254), id: 1) // 'JPRT'
-        let status = RegisterEventHotKey(keyCode, modifiers, id, GetApplicationEventTarget(), 0, &hotKeyRef)
+        let hotKeyID = EventHotKeyID(signature: OSType(0x4A505254), id: id) // 'JPRT'
+        let status = RegisterEventHotKey(keyCode, modifiers, hotKeyID, GetApplicationEventTarget(), 0, &hotKeyRef)
         registered = (status == noErr)
     }
 
     deinit {
         if let hotKeyRef { UnregisterEventHotKey(hotKeyRef) }
-        if let handlerRef { RemoveEventHandler(handlerRef) }
+        HotKey.actions[id] = nil
+    }
+
+    private static func installHandlerOnce() {
+        guard handlerRef == nil else { return }
+        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        InstallEventHandler(GetApplicationEventTarget(), { _, event, _ in
+            var hotKeyID = EventHotKeyID()
+            GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
+                              nil, MemoryLayout<EventHotKeyID>.size, nil, &hotKeyID)
+            let id = hotKeyID.id
+            DispatchQueue.main.async { HotKey.actions[id]?() }
+            return noErr
+        }, 1, &spec, nil, &handlerRef)
     }
 }

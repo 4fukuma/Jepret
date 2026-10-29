@@ -4,7 +4,7 @@
 # Rekam Layar macOS tetap berlaku antar build. Tanpa sertifikat → ad-hoc (izin hilang tiap build).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-VERSION="1.1.0"
+VERSION="1.2.0"
 APP="build/Jepret.app"
 
 swift build -c release --arch arm64
@@ -33,6 +33,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleVersion</key><string>${VERSION}</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>
+  <key>NSMicrophoneUsageDescription</key><string>Jepret merekam suara mikrofon saat kamu memilih rekam dengan mikrofon.</string>
   <key>NSHighResolutionCapable</key><true/>
 </dict>
 </plist>

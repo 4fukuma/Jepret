@@ -29,6 +29,11 @@ final class Toolbar: NSView {
             stack.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
 
+        if overlay.mode == .record {
+            buildRecordControls()
+            return
+        }
+
         let tools: [(Tool, String, String)] = [
             (.select, "cursorarrow", "Pilih / geser area (V)"),
             (.pen, "pencil", "Pena (P)"),
@@ -74,8 +79,67 @@ final class Toolbar: NSView {
     override func mouseDown(with event: NSEvent) {}
     override func scrollWheel(with event: NSEvent) { overlay?.scrollWheel(with: event) }
 
+    // MARK: - Mode rekam
+
+    private var audioButton: NSButton?
+    private var qualityButton: NSButton?
+
+    private func buildRecordControls() {
+        let audio = iconButton(RecordSettings.audio.symbol, RecordSettings.audio.hint, #selector(cycleAudio))
+        audioButton = audio
+        stack.addArrangedSubview(audio)
+
+        let quality = NSButton(title: RecordSettings.quality.label, target: self, action: #selector(cycleQuality))
+        quality.isBordered = false
+        quality.font = .systemFont(ofSize: 12, weight: .semibold)
+        quality.contentTintColor = NSColor(white: 0.92, alpha: 1)
+        quality.toolTip = RecordSettings.quality.hint + " — klik untuk ganti"
+        quality.widthAnchor.constraint(equalToConstant: 62).isActive = true
+        quality.heightAnchor.constraint(equalToConstant: 28).isActive = true
+        qualityButton = quality
+        stack.addArrangedSubview(quality)
+
+        stack.addArrangedSubview(separator())
+
+        let rec = NSButton(title: "  Rekam", target: self, action: #selector(startRecording))
+        rec.image = NSImage(systemSymbolName: "record.circle.fill", accessibilityDescription: "Rekam")?
+            .withSymbolConfiguration(.init(pointSize: 14, weight: .semibold))
+        rec.imagePosition = .imageLeading
+        rec.isBordered = false
+        rec.font = .systemFont(ofSize: 13, weight: .semibold)
+        rec.contentTintColor = .white
+        rec.wantsLayer = true
+        rec.layer?.backgroundColor = NSColor.systemRed.cgColor
+        rec.layer?.cornerRadius = 6
+        rec.toolTip = "Mulai rekam (Enter). Berhenti: ⌘⇧9 atau klik ikon merah di menu bar"
+        rec.widthAnchor.constraint(equalToConstant: 84).isActive = true
+        rec.heightAnchor.constraint(equalToConstant: 28).isActive = true
+        stack.addArrangedSubview(rec)
+
+        stack.addArrangedSubview(iconButton("xmark", "Batal (Esc)", #selector(close)))
+    }
+
+    @objc private func cycleAudio() {
+        let all = RecordAudio.allCases
+        RecordSettings.audio = all[(RecordSettings.audio.rawValue + 1) % all.count]
+        audioButton?.image = NSImage(systemSymbolName: RecordSettings.audio.symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 14, weight: .medium))
+        audioButton?.toolTip = RecordSettings.audio.hint
+        window?.makeFirstResponder(overlay)
+    }
+
+    @objc private func cycleQuality() {
+        let all = RecordQuality.allCases
+        RecordSettings.quality = all[(RecordSettings.quality.rawValue + 1) % all.count]
+        qualityButton?.title = RecordSettings.quality.label
+        qualityButton?.toolTip = RecordSettings.quality.hint + " — klik untuk ganti"
+        window?.makeFirstResponder(overlay)
+    }
+
+    @objc private func startRecording() { overlay?.startRecording() }
+
     func refresh() {
-        guard let overlay else { return }
+        guard let overlay, overlay.mode == .shot else { return }
         for (tool, button) in toolButtons {
             let active = tool == overlay.tool
             button.contentTintColor = active ? .systemBlue : NSColor(white: 0.92, alpha: 1)

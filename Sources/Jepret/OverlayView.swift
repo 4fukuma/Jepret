@@ -4,6 +4,7 @@ import AppKit
 final class OverlayView: NSView, NSTextFieldDelegate {
     let image: CGImage
     let scale: CGFloat
+    let mode: CaptureMode
     private let screenImage: NSImage
     weak var controller: CaptureController?
 
@@ -27,9 +28,10 @@ final class OverlayView: NSView, NSTextFieldDelegate {
     private lazy var toolbar = Toolbar(overlay: self)
     private var textField: NSTextField?
 
-    init(frame: NSRect, image: CGImage, scale: CGFloat) {
+    init(frame: NSRect, image: CGImage, scale: CGFloat, mode: CaptureMode = .shot) {
         self.image = image
         self.scale = scale
+        self.mode = mode
         self.screenImage = NSImage(cgImage: image, size: frame.size)
         super.init(frame: frame)
         addSubview(toolbar)
@@ -60,7 +62,10 @@ final class OverlayView: NSView, NSTextFieldDelegate {
         dim.fill()
 
         guard let sel = selection else {
-            drawHint("Seret untuk memilih area  ·  Esc untuk batal", at: NSPoint(x: bounds.midX, y: bounds.midY))
+            let hint = mode == .record
+                ? "Seret untuk memilih area yang direkam  ·  Esc untuk batal"
+                : "Seret untuk memilih area  ·  Esc untuk batal"
+            drawHint(hint, at: NSPoint(x: bounds.midX, y: bounds.midY))
             return
         }
 
@@ -73,7 +78,7 @@ final class OverlayView: NSView, NSTextFieldDelegate {
         let border = NSBezierPath(rect: sel.insetBy(dx: -0.5, dy: -0.5))
         border.lineWidth = 1
         border.setLineDash([4, 3], count: 2, phase: 0)
-        NSColor.white.setStroke()
+        (mode == .record ? NSColor.systemRed : NSColor.white).setStroke()
         border.stroke()
 
         for h in handleRects(for: sel) {
@@ -137,6 +142,10 @@ final class OverlayView: NSView, NSTextFieldDelegate {
                 return
             }
             if sel.contains(p) {
+                if mode == .record {
+                    drag = .moving(start: p, original: sel)
+                    return
+                }
                 switch tool {
                 case .select:
                     drag = .moving(start: p, original: sel)
@@ -296,7 +305,7 @@ final class OverlayView: NSView, NSTextFieldDelegate {
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        guard textField == nil, event.modifierFlags.contains(.command) else {
+        guard mode == .shot, textField == nil, event.modifierFlags.contains(.command) else {
             return super.performKeyEquivalent(with: event)
         }
         switch event.charactersIgnoringModifiers?.lowercased() {
@@ -309,7 +318,11 @@ final class OverlayView: NSView, NSTextFieldDelegate {
 
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 53 { cancelOperation(nil); return }               // Esc
-        if event.keyCode == 36 || event.keyCode == 76 { finish(.copy); return } // Enter
+        if event.keyCode == 36 || event.keyCode == 76 {                         // Enter
+            if mode == .record { startRecording() } else { finish(.copy) }
+            return
+        }
+        guard mode == .shot else { super.keyDown(with: event); return }
         switch event.charactersIgnoringModifiers?.lowercased() {
         case "v": tool = .select
         case "p": tool = .pen
@@ -328,6 +341,11 @@ final class OverlayView: NSView, NSTextFieldDelegate {
         guard !annotations.isEmpty else { return }
         annotations.removeLast()
         needsDisplay = true
+    }
+
+    func startRecording() {
+        guard let sel = selection else { return }
+        controller?.beginRecording(from: self, rect: sel)
     }
 
     func finish(_ action: CaptureController.Action) {

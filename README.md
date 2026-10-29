@@ -6,6 +6,9 @@ Pengganti Lightshot untuk Mac Apple Silicon. Native Swift/AppKit, tanpa upload k
 - **⌘9** (sama seperti Lightshot), atau ikon kamera di menu bar → seret untuk memilih area.
 - Alat: Pilih/geser (V), Pena (P), Garis (L), Panah (A), Kotak (R), Stabilo (M), Teks (T). Scroll mouse = tebal garis.
 - **⌘C / Enter** salin ke clipboard · **⌘S** simpan PNG · **⌘Z** urungkan · **Esc** batal.
+- **⌘⇧9** rekam layar: pilih area → pilih suara (tanpa / suara Mac / mikrofon) & kualitas → **Rekam** (Enter).
+  Berhenti: **⌘⇧9** lagi atau klik ikon merah + timer di menu bar. File MP4 masuk `~/Movies/Jepret`, tersalin ke clipboard, dan ditunjukkan di Finder.
+  - Hemat (HEVC, ukuran tampilan) ±7 MB/menit · Standar (H.264) ±14 MB/menit · Tajam (Retina penuh). Diukur dengan konten bergulir terus; layar yang diam jauh lebih kecil.
 - Menu bar → "Buka saat login" supaya otomatis jalan.
 
 ## Build & pasang

@@ -2,7 +2,10 @@ import AppKit
 import UniformTypeIdentifiers
 
 final class OverlayWindow: NSWindow {
-    init(shot: Shot, controller: CaptureController) {
+    let shot: Shot
+
+    init(shot: Shot, mode: CaptureMode, controller: CaptureController) {
+        self.shot = shot
         super.init(contentRect: shot.screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
         // Di atas menu bar & Dock, tapi di bawah popup sistem.
         level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.mainMenuWindow)) + 2)
@@ -12,7 +15,7 @@ final class OverlayWindow: NSWindow {
         isReleasedWhenClosed = false
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         let view = OverlayView(frame: NSRect(origin: .zero, size: shot.screen.frame.size),
-                               image: shot.image, scale: shot.screen.backingScaleFactor)
+                               image: shot.image, scale: shot.screen.backingScaleFactor, mode: mode)
         view.controller = controller
         contentView = view
         setFrame(shot.screen.frame, display: false)
@@ -29,26 +32,30 @@ final class CaptureController {
 
     private var windows: [OverlayWindow] = []
     private var busy = false
+    let recorder = Recorder()
+    /// Dipanggil saat rekaman mulai (true) / selesai (false), untuk indikator menu bar.
+    var onRecordingChange: ((Bool) -> Void)?
 
-    func start() {
+    func start(mode: CaptureMode = .shot) {
         guard !busy, windows.isEmpty else { return }
+        if mode == .record, recorder.isRecording { return }
         busy = true
         Task { @MainActor in
             defer { busy = false }
             do {
-                show(try await Capturer.captureAll())
+                show(try await Capturer.captureAll(), mode: mode)
             } catch {
                 Permission.handle(error)
             }
         }
     }
 
-    private func show(_ shots: [Shot]) {
+    private func show(_ shots: [Shot], mode: CaptureMode) {
         NSApp.activate(ignoringOtherApps: true)
         let mouse = NSEvent.mouseLocation
         var keyWindow: OverlayWindow?
         for shot in shots {
-            let w = OverlayWindow(shot: shot, controller: self)
+            let w = OverlayWindow(shot: shot, mode: mode, controller: self)
             windows.append(w)
             w.orderFrontRegardless()
             if shot.screen.frame.contains(mouse) { keyWindow = w }
@@ -64,6 +71,42 @@ final class CaptureController {
         switch action {
         case .copy: Output.copy(image, pointSize: pointSize)
         case .save: Output.save(image, pointSize: pointSize)
+        }
+    }
+
+    /// Area dari overlay → tutup overlay → mulai rekam.
+    func beginRecording(from view: OverlayView, rect: NSRect) {
+        guard let screen = windows.first(where: { $0.contentView === view })?.shot.screen else { return }
+        close()
+        Task { @MainActor in
+            do {
+                try await recorder.start(screen: screen, rect: rect,
+                                         quality: RecordSettings.quality, audio: RecordSettings.audio)
+                onRecordingChange?(true)
+            } catch {
+                NSApp.activate(ignoringOtherApps: true)
+                NSAlert(error: error).runModal()
+            }
+        }
+    }
+
+    func stopRecording() {
+        guard recorder.isRecording else { return }
+        Task { @MainActor in
+            let url = await recorder.stop()
+            onRecordingChange?(false)
+            guard let url else {
+                NSApp.activate(ignoringOtherApps: true)
+                let alert = NSAlert()
+                alert.messageText = "Rekaman gagal disimpan"
+                alert.informativeText = "Coba rekam ulang. Kalau terulang, buka Console dan cari \"Jepret:\"."
+                alert.runModal()
+                return
+            }
+            // Siap tempel ke WhatsApp/Finder, dan tunjukkan filenya.
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.writeObjects([url as NSURL])
+            NSWorkspace.shared.activateFileViewerSelecting([url])
         }
     }
 
