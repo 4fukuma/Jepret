@@ -8,6 +8,8 @@ import Security
 // jadi transkrip bisa membedakan "Saya" dan "Peserta".
 
 enum Meeting {
+    /// Panjang pre-record. 10 menit ±40 MB per track di memori.
+    static let prerollSeconds = 600.0
     static let sampleRate: Double = 16_000   // format yang dipakai Whisper
 
     static var baseFolder: URL {
@@ -61,10 +63,40 @@ final class MeetingRecorder {
     private(set) var startedAt: Date?
     private(set) var folder: URL?
     private(set) var micEnabled = false
-    var isRecording: Bool { stream != nil }
+    private(set) var isRecording = false
+    /// Sejak kapan suara disimpan di memori (pre-record), selama belum menekan Rekam.
+    private(set) var standbySince: Date?
 
-    func start(folder: URL? = nil, useMic: Bool = true) async throws {
+    /// Mulai simpan suara ke memori saja. Tidak ada file sampai `start` dipanggil.
+    func startStandby() async throws {
         guard stream == nil else { return }
+        try await openStream(useMic: true)
+        standbySince = Date()
+    }
+
+    /// Buang suara di memori dan lepas mic.
+    func stopStandby() async {
+        guard !isRecording, let stream else { return }
+        try? await stream.stopCapture()
+        self.stream = nil
+        sink = nil
+        standbySince = nil
+    }
+
+    /// Mulai merekam. Kalau sedang siaga, suara di memori jadi awal file.
+    func start(folder: URL? = nil, useMic: Bool = true) async throws {
+        guard !isRecording else { return }
+        if stream == nil { try await openStream(useMic: useMic) }
+        guard let sink else { return }
+        let dir = folder ?? Meeting.newFolder()
+        let buffered = try await sink.begin(folder: dir)
+        self.folder = dir
+        isRecording = true
+        standbySince = nil
+        startedAt = Date().addingTimeInterval(-buffered)
+    }
+
+    private func openStream(useMic: Bool) async throws {
         var mic = false
         if useMic, #available(macOS 15.0, *) {
             mic = await AVCaptureDevice.requestAccess(for: .audio)
@@ -87,9 +119,8 @@ final class MeetingRecorder {
         config.channelCount = 1
         if #available(macOS 15.0, *), mic { config.captureMicrophone = true }
 
-        let dir = folder ?? Meeting.newFolder()
         let start = CMClockGetTime(CMClockGetHostTimeClock())
-        let sink = try MeetingSink(folder: dir, start: start, mic: mic)
+        let sink = MeetingSink(start: start, mic: mic)
         let stream = SCStream(filter: filter, configuration: config, delegate: sink)
         try stream.addStreamOutput(sink, type: .screen, sampleHandlerQueue: sink.queue)
         try stream.addStreamOutput(sink, type: .audio, sampleHandlerQueue: sink.queue)
@@ -100,9 +131,7 @@ final class MeetingRecorder {
 
         self.stream = stream
         self.sink = sink
-        self.folder = dir
         micEnabled = mic
-        startedAt = Date()
     }
 
     /// Suara terakhir tiap track untuk fitur Bantu jawab.
@@ -112,12 +141,13 @@ final class MeetingRecorder {
 
     /// Hentikan dan tutup file audio. Mengembalikan folder meeting.
     func stop() async -> URL? {
-        guard let stream, let sink else { return nil }
+        guard isRecording, let stream, let sink else { return nil }
         try? await stream.stopCapture()
         await sink.finish()
         self.stream = nil
         self.sink = nil
         startedAt = nil
+        isRecording = false
         return folder
     }
 }
@@ -127,10 +157,25 @@ final class MeetingSink: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
     private let others: AudioTrackWriter
     private let mine: AudioTrackWriter?
 
-    init(folder: URL, start: CMTime, mic: Bool) throws {
-        others = try AudioTrackWriter(url: folder.appendingPathComponent(Meeting.othersFile), start: start)
-        mine = mic ? try AudioTrackWriter(url: folder.appendingPathComponent(Meeting.mineFile), start: start) : nil
+    init(start: CMTime, mic: Bool) {
+        others = AudioTrackWriter(start: start)
+        mine = mic ? AudioTrackWriter(start: start) : nil
         super.init()
+    }
+
+    /// Buka file dan tulis isi memori. Mengembalikan panjang suara yang sudah masuk (detik).
+    func begin(folder: URL) async throws -> Double {
+        try await withCheckedThrowingContinuation { done in
+            queue.async { [self] in
+                do {
+                    let seconds = try others.open(url: folder.appendingPathComponent(Meeting.othersFile))
+                    _ = try mine?.open(url: folder.appendingPathComponent(Meeting.mineFile))
+                    done.resume(returning: seconds)
+                } catch {
+                    done.resume(throwing: error)
+                }
+            }
+        }
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
@@ -173,22 +218,37 @@ final class AudioTrackWriter {
     private var inputFormat: AVAudioFormat?
     private let start: CMTime
     private var written: AVAudioFramePosition = 0
-    /// Suara terakhir di memori: file M4A tidak bisa dibaca selama masih ditulis.
+    private var finished = false
+    /// Suara terakhir di memori, untuk pre-record dan Bantu jawab (file M4A tidak bisa dibaca selama ditulis).
     private(set) var recent: [Float] = []
 
-    init(url: URL, start: CMTime) throws {
+    init(start: CMTime) {
         self.start = start
+    }
+
+    /// Buka file, tulis isi memori sebagai awal rekaman. Mengembalikan panjangnya (detik).
+    func open(url: URL) throws -> Double {
         try? FileManager.default.removeItem(at: url)
-        file = try AVAudioFile(forWriting: url, settings: [
+        let output = try AVAudioFile(forWriting: url, settings: [
             AVFormatIDKey: kAudioFormatMPEG4AAC,
             AVSampleRateKey: Meeting.sampleRate,
             AVNumberOfChannelsKey: 1,
             AVEncoderBitRateKey: 32_000,
         ], commonFormat: .pcmFormatFloat32, interleaved: false)
+        let step = Int(Meeting.sampleRate)
+        for from in stride(from: 0, to: recent.count, by: step) {
+            let count = min(step, recent.count - from)
+            guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(count)) else { continue }
+            buffer.frameLength = AVAudioFrameCount(count)
+            recent.withUnsafeBufferPointer { buffer.floatChannelData![0].update(from: $0.baseAddress! + from, count: count) }
+            try output.write(from: buffer)
+        }
+        file = output
+        return Double(recent.count) / Meeting.sampleRate
     }
 
     func append(_ sampleBuffer: CMSampleBuffer) {
-        guard file != nil, let desc = sampleBuffer.formatDescription?.audioStreamBasicDescription else { return }
+        guard !finished, let desc = sampleBuffer.formatDescription?.audioStreamBasicDescription else { return }
         var asbd = desc
         if inputFormat == nil || inputFormat!.streamDescription.pointee.mSampleRate != asbd.mSampleRate
             || inputFormat!.channelCount != asbd.mChannelsPerFrame {
@@ -220,6 +280,7 @@ final class AudioTrackWriter {
         padSilence(until: AVAudioFramePosition(max(0, CMTimeGetSeconds(CMTimeSubtract(end, start))) * Meeting.sampleRate))
         if #available(macOS 15.0, *) { file?.close() }
         file = nil
+        finished = true
     }
 
     /// Isi hening kalau ada celah > 0,1 detik antara yang sudah ditulis dan posisi seharusnya.
@@ -241,8 +302,9 @@ final class AudioTrackWriter {
             try file?.write(from: buffer)
             written += AVAudioFramePosition(buffer.frameLength)
             recent.append(contentsOf: UnsafeBufferPointer(start: buffer.floatChannelData![0], count: Int(buffer.frameLength)))
-            let limit = Int(MeetingHelper.window * Meeting.sampleRate)
-            if recent.count > limit * 2 { recent.removeFirst(recent.count - limit) }
+            // Dipotong per menit supaya tidak menggeser array besar setiap kali suara masuk.
+            let limit = Int(Meeting.prerollSeconds * Meeting.sampleRate)
+            if recent.count > limit + Int(60 * Meeting.sampleRate) { recent.removeFirst(recent.count - limit) }
         } catch {
             NSLog("Jepret: gagal tulis audio meeting: %@", error.localizedDescription)
         }

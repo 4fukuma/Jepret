@@ -76,8 +76,14 @@ final class MeetingFloat {
 
     var onClick: () -> Void = {}
     var onHelp: () -> Void = {}
+    /// Dipanggil saat meeting mulai/berhenti terdeteksi.
+    var onMeetingChange: (Bool) -> Void = { _ in }
+    /// Panjang suara yang tersimpan di memori (detik); nil kalau pre-record tidak jalan.
+    var prerollSeconds: () -> Int? = { nil }
     private(set) var state: State = .idle
-    private var meetingOn = false
+    private(set) var meetingOn = false {
+        didSet { if meetingOn != oldValue { onMeetingChange(meetingOn) } }
+    }
     private var hits = 0
     private var misses = 0
     private var tick: Timer?
@@ -173,7 +179,8 @@ final class MeetingFloat {
     private func render() {
         switch state {
         case .idle:
-            pill.show(meetingOn ? "Meeting jalan · Rekam" : "Rekam meeting", symbol: "record.circle",
+            let saved = prerollSeconds().map { String(format: "Rekam · %d:%02d tersimpan", $0 / 60, $0 % 60) }
+            pill.show(meetingOn ? saved ?? "Meeting jalan · Rekam" : "Rekam meeting", symbol: "record.circle",
                       fill: NSColor(white: 0.12, alpha: 0.92), alert: meetingOn ? .systemOrange : nil,
                       tip: meetingOn ? "Discord/Meet sedang memakai mic tapi belum direkam — klik untuk mulai (⌘⇧0)"
                                      : "Klik untuk mulai rekam meeting (⌘⇧0). Geser untuk pindah posisi.")
@@ -205,6 +212,7 @@ final class MeetingFloat {
                                               ("5-proses", .busy("Merangkum…"), false)]
         for (name, state, on) in cases {
             meetingOn = on
+            prerollSeconds = { on ? 200 : nil }
             set(state)
             pill.layer?.removeAnimation(forKey: "pulse")
             pill.frame = NSRect(x: 0, y: 0, width: pill.fittingWidth, height: 32)

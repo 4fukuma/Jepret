@@ -98,6 +98,36 @@ MainActor.assumeIsolated {
         exit(0)
     }
 
+    // `--meeting-preroll-test <folder> <detik-siaga> <detik-rekam>`: laporan ke <folder>/tes-preroll.txt.
+    if CommandLine.arguments.count >= 5, CommandLine.arguments[1] == "--meeting-preroll-test" {
+        let folder = URL(fileURLWithPath: CommandLine.arguments[2])
+        let before = Double(CommandLine.arguments[3]) ?? 5, after = Double(CommandLine.arguments[4]) ?? 5
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        Task { @MainActor in
+            let rec = MeetingRecorder()
+            var lines: [String] = []
+            do {
+                try await rec.startStandby()
+                try await Task.sleep(nanoseconds: UInt64(before * 1e9))
+                lines.append("file saat siaga: \((try? FileManager.default.contentsOfDirectory(atPath: folder.path).count) ?? 0)")
+                try await rec.start(folder: folder)
+                lines.append(String(format: "timer mulai dari %.1fs", Date().timeIntervalSince(rec.startedAt ?? Date())))
+                try await Task.sleep(nanoseconds: UInt64(after * 1e9))
+                _ = await rec.stop()
+                for name in [Meeting.othersFile, Meeting.mineFile] {
+                    guard let f = try? AVAudioFile(forReading: folder.appendingPathComponent(name)) else { lines.append("\(name): tidak ada"); continue }
+                    lines.append(String(format: "%@: durasi=%.1fs", name, Double(f.length) / f.fileFormat.sampleRate))
+                }
+            } catch {
+                lines.append("ERROR \(error.localizedDescription)")
+            }
+            try? lines.joined(separator: "\n").write(to: folder.appendingPathComponent("tes-preroll.txt"), atomically: true, encoding: .utf8)
+            exit(0)
+        }
+        NSApplication.shared.setActivationPolicy(.accessory)
+        NSApplication.shared.run()
+    }
+
     // `--meeting-help <folder> <detik-mulai> <hasil.txt>`: uji Bantu jawab dari potongan rekaman.
     if CommandLine.arguments.count >= 5, CommandLine.arguments[1] == "--meeting-help" {
         let folder = URL(fileURLWithPath: CommandLine.arguments[2])
