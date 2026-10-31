@@ -111,16 +111,17 @@ MainActor.assumeIsolated {
             return Array(UnsafeBufferPointer(start: b.floatChannelData![0], count: Int(b.frameLength)))
         }
         Task {
-            let began = Date()
+            let others = slice(Meeting.othersFile), mine = slice(Meeting.mineFile)
+            let began = Date()   // Mulai setelah baca file: di app asli suaranya sudah di memori.
             let first = FirstMark()
             let latest = FirstMark()
             var result = ""
             do {
-                try await MeetingHelper.respond(others: slice(Meeting.othersFile), mine: slice(Meeting.mineFile)) { _ in } onText: { text in
+                try await MeetingHelper.respond(others: others, mine: mine) { _ in } onText: { text in
                     first.once(Date().timeIntervalSince(began))
                     latest.text = text
                 }
-                result = String(format: "OK kata-pertama=%.1fs selesai=%.1fs\n", first.value, Date().timeIntervalSince(began)) + latest.text
+                result = String(format: "OK kata-pertama=%.1fs selesai=%.1fs transkrip=%.1fs\n", first.value, Date().timeIntervalSince(began), MeetingHelper.transcribeSeconds) + latest.text + "\n\n--- transkrip ---\n" + MeetingHelper.lastTranscript
             } catch {
                 result = "ERROR \(error.localizedDescription)"
             }

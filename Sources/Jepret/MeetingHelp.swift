@@ -4,10 +4,19 @@ import AppKit
 /// Saran jawaban saat meeting: transkrip suara terakhir di Mac, lalu Claude menulis jawaban siap ucap.
 enum MeetingHelper {
     static let window = 45.0
+    /// Hanya untuk mode uji `--meeting-help`.
+    nonisolated(unsafe) static var lastTranscript = ""
+    nonisolated(unsafe) static var transcribeSeconds = 0.0
     static let model = "claude-sonnet-5-5"
+    /// Model kecil demi kecepatan; salah dengar ditutup oleh Claude yang menafsirkan dari konteks.
+    static var whisperModel: String {
+        let small = "ggml-small-q5_1.bin"
+        let exists = FileManager.default.fileExists(atPath: MeetingProcessor.modelDir.appendingPathComponent(small).path)
+        return exists ? small : MeetingProcessor.model
+    }
 
     static let system = """
-    Kamu asisten pribadi di telinga "Saya" saat meeting online. Kamu menerima transkrip otomatis ±45 detik terakhir (bisa salah dengar; tafsirkan dari konteks). Suara pengguna dan peserta lain tercampur tanpa nama pembicara.
+    Kamu asisten pribadi di telinga "Saya" saat meeting online. Kamu menerima transkrip otomatis ±45 detik terakhir (bisa salah dengar; tafsirkan dari konteks). Pembicara tidak ditandai, jadi tafsirkan siapa bicara dari isi kalimat.
     Pengguna butuh jawaban SEKARANG dan akan membacanya sambil bicara. Format persis:
 
     Ditanya: <satu kalimat apa yang ditanyakan atau diminta dari Saya; kalau tidak ada, topik yang sedang dibahas>
@@ -35,27 +44,37 @@ enum MeetingHelper {
 
         status("Mendengarkan \(Int(window)) detik terakhir…")
         let began = Date()
-        // Dua track dicampur jadi satu: Whisper di M1 8GB ±0,5× durasi, jadi dua kali proses terlalu lama.
-        let samples = mix(others, mine)
+        // Satu track yang paling keras, tanpa dipotong: campuran dua track saling menggema dan
+        // potongan pendek membuat model kecil mengarang.
+        let samples = rms(others) >= rms(mine) ? others : mine
         guard samples.contains(where: { abs($0) > 0.002 }) else { throw MeetingError.noSpeech }
         let wav = tmp.appendingPathComponent("suara.wav")
         try writeWAV(samples, to: wav)
-        let lines = try await MeetingProcessor.transcribe(wav, speaker: "Suara", log: log)
+        let lines = try await transcribe(wav, log: log)
         guard !lines.isEmpty else { throw MeetingError.noSpeech }
         NSLog("Jepret: bantu jawab transkrip %.1f dtk", Date().timeIntervalSince(began))
+        transcribeSeconds = Date().timeIntervalSince(began)
 
         status("Menyusun jawaban…")
-        let transcript = lines.map(\.text).joined(separator: "\n")
+        let transcript = lines.joined(separator: "\n")
+        lastTranscript = transcript
         try await ask(transcript, onText: onText)
     }
 
-    /// Keduanya berakhir di saat yang sama, jadi disejajarkan dari ujung.
-    private static func mix(_ a: [Float], _ b: [Float]) -> [Float] {
-        let (long, short) = a.count >= b.count ? (a, b) : (b, a)
-        var out = long
-        let shift = long.count - short.count
-        for i in short.indices { out[shift + i] = max(-1, min(1, out[shift + i] + short[i])) }
-        return out
+    private static func rms(_ samples: [Float]) -> Float {
+        samples.isEmpty ? 0 : (samples.reduce(0) { $0 + $1 * $1 } / Float(samples.count)).squareRoot()
+    }
+
+    private static func transcribe(_ wav: URL, log: URL) async throws -> [String] {
+        guard let whisper = MeetingProcessor.whisperPath else { throw MeetingError.whisperMissing }
+        let model = MeetingProcessor.modelDir.appendingPathComponent(whisperModel)
+        guard FileManager.default.fileExists(atPath: model.path) else { throw MeetingError.modelMissing(model.path) }
+        try await MeetingProcessor.run(whisper, ["-m", model.path, "-l", "id", "-t", "4", "-np", "-sns", "-oj", "-f", wav.path], log: log)
+        let data = try Data(contentsOf: URL(fileURLWithPath: wav.path + ".json"))
+        let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        return (json?["transcription"] as? [[String: Any]] ?? [])
+            .compactMap { ($0["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && !MeetingProcessor.isNoise($0) }
     }
 
     private static func writeWAV(_ samples: [Float], to url: URL) throws {

@@ -39,7 +39,7 @@ Pakai headset supaya suara peserta tidak masuk ke mic (gema dobel dibuang otomat
 Hasilnya `rangkuman.html` (terbuka otomatis di browser) dan `rangkuman.md`. Halaman HTML punya angka kunci, keputusan, tugas yang bisa dicentang dan disaring per PIC. Buat ulang tanpa API: `Jepret --meeting-html <folder>`.
 
 ### Bantu jawab
-Saat merekam meeting, klik **Bantu jawab** di bawah tombol melayang atau tekan ⌘⇧8. Jepret mentranskrip 45 detik terakhir di Mac, lalu Claude Sonnet menulis 3 saran siap ucap (±27 detik di M1 8GB). Uji: `Jepret --meeting-help <folder> <detik-mulai> <hasil.txt>`.
+Saat merekam meeting, klik **Bantu jawab** di bawah tombol melayang atau tekan ⌘⇧8. Jepret mentranskrip 45 detik terakhir dari track yang paling keras dengan model kecil `ggml-small-q5_1.bin`, lalu Claude Sonnet menulis 3 saran siap ucap (±14 detik di M1 8GB). Uji: `Jepret --meeting-help <folder> <detik-mulai> <hasil.txt>`.
 
 ### Tombol melayang + pengingat
 Kapsul kecil selalu di atas layar (geser untuk pindah, posisi diingat; matikan lewat menu → Tombol meeting melayang).
