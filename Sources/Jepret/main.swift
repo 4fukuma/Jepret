@@ -1,6 +1,13 @@
 import AppKit
 import AVFoundation
 
+/// Catatan hasil untuk mode uji `--meeting-help`.
+final class FirstMark: @unchecked Sendable {
+    var value = 0.0
+    var text = ""
+    func once(_ v: Double) { if value == 0 { value = v } }
+}
+
 // Jepret — pengganti Lightshot untuk Mac Apple Silicon.
 // `Jepret --selftest <out.png>` merender anotasi contoh tanpa butuh izin rekam layar.
 MainActor.assumeIsolated {
@@ -89,6 +96,39 @@ MainActor.assumeIsolated {
         NSApplication.shared.setActivationPolicy(.prohibited)
         MeetingFloat().snapshot(to: URL(fileURLWithPath: CommandLine.arguments[2]))
         exit(0)
+    }
+
+    // `--meeting-help <folder> <detik-mulai> <hasil.txt>`: uji Bantu jawab dari potongan rekaman.
+    if CommandLine.arguments.count >= 5, CommandLine.arguments[1] == "--meeting-help" {
+        let folder = URL(fileURLWithPath: CommandLine.arguments[2])
+        let from = Double(CommandLine.arguments[3]) ?? 0
+        let out = CommandLine.arguments[4]
+        func slice(_ name: String) -> [Float] {
+            guard let f = try? AVAudioFile(forReading: folder.appendingPathComponent(name), commonFormat: .pcmFormatFloat32, interleaved: false),
+                  let b = AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: AVAudioFrameCount(MeetingHelper.window * f.fileFormat.sampleRate)) else { return [] }
+            f.framePosition = AVAudioFramePosition(from * f.fileFormat.sampleRate)
+            try? f.read(into: b)
+            return Array(UnsafeBufferPointer(start: b.floatChannelData![0], count: Int(b.frameLength)))
+        }
+        Task {
+            let began = Date()
+            let first = FirstMark()
+            let latest = FirstMark()
+            var result = ""
+            do {
+                try await MeetingHelper.respond(others: slice(Meeting.othersFile), mine: slice(Meeting.mineFile)) { _ in } onText: { text in
+                    first.once(Date().timeIntervalSince(began))
+                    latest.text = text
+                }
+                result = String(format: "OK kata-pertama=%.1fs selesai=%.1fs\n", first.value, Date().timeIntervalSince(began)) + latest.text
+            } catch {
+                result = "ERROR \(error.localizedDescription)"
+            }
+            try? result.write(toFile: out, atomically: true, encoding: .utf8)
+            exit(0)
+        }
+        NSApplication.shared.setActivationPolicy(.prohibited)
+        NSApplication.shared.run()
     }
 
     // `--meeting-html <folder>`: buat ulang rangkuman.html dari rangkuman.md, tanpa panggil API.

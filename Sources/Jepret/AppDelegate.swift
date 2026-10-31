@@ -15,6 +15,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var meetingBusy = false
     private let meetingFloat = MeetingFloat()
     private var floatItem: NSMenuItem!
+    private let helpPanel = HelpPanel()
+    private var helpHotKey: HotKey?
+    private var helpBusy = false
     private var loginItem: NSMenuItem!
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -74,6 +77,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         capture.onRecordingChange = { [weak self] recording in self?.recordingChanged(recording) }
         meetingFloat.onClick = { [weak self] in self?.toggleMeeting() }
+        meetingFloat.onHelp = { [weak self] in self?.helpMeeting() }
         meetingFloat.setVisible(MeetingFloat.enabled)
         NSLog("Jepret: status item=%@ hotkey ⌘9 terdaftar=%@ izin rekam layar=%@",
               statusItem.button == nil ? "gagal" : "ok",
@@ -177,6 +181,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 showRecording(symbol: "mic.circle.fill", tip: "Merekam meeting — klik untuk berhenti & rangkum (⌘⇧0)",
                               stop: #selector(stopMeeting)) { [weak self] in self?.meeting.startedAt }
                 meetingFloat.set(.recording(meeting.startedAt ?? Date()))
+                // ⌘⇧8 hanya terdaftar selama merekam supaya tidak mengganggu aplikasi lain.
+                helpHotKey = HotKey(keyCode: UInt32(kVK_ANSI_8), modifiers: UInt32(cmdKey | shiftKey)) { [weak self] in
+                    self?.helpMeeting()
+                }
                 if !meeting.micEnabled {
                     let a = NSAlert()
                     a.messageText = "Mikrofon tidak ikut direkam"
@@ -191,10 +199,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func stopMeeting() {
+        helpHotKey = nil
         Task { @MainActor in
             guard let folder = await meeting.stop() else { showIdle(); meetingFloat.set(.idle); return }
             showIdle()
             processMeeting(folder)
+        }
+    }
+
+    private func helpMeeting() {
+        guard meeting.isRecording, !helpBusy else { return }
+        guard KeyStore.anthropicKey != nil || KeyStore.askAndSave() else { return }
+        helpBusy = true
+        helpPanel.show(near: meetingFloat.frame, status: "Mendengarkan…")
+        Task { @MainActor in
+            defer { helpBusy = false }
+            let audio = await meeting.recentAudio()
+            let window = Int(MeetingHelper.window * Meeting.sampleRate)
+            do {
+                try await MeetingHelper.respond(others: Array(audio.others.suffix(window)), mine: Array(audio.mine.suffix(window))) { text in
+                    DispatchQueue.main.async { [weak self] in self?.helpPanel.set(status: text) }
+                } onText: { text in
+                    DispatchQueue.main.async { [weak self] in self?.helpPanel.set(answer: text) }
+                }
+            } catch {
+                helpPanel.set(error: error.localizedDescription)
+            }
         }
     }
 

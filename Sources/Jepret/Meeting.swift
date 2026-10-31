@@ -105,6 +105,11 @@ final class MeetingRecorder {
         startedAt = Date()
     }
 
+    /// Suara terakhir tiap track untuk fitur Bantu jawab.
+    func recentAudio() async -> (others: [Float], mine: [Float]) {
+        await sink?.recentAudio() ?? ([], [])
+    }
+
     /// Hentikan dan tutup file audio. Mengembalikan folder meeting.
     func stop() async -> URL? {
         guard let stream, let sink else { return nil }
@@ -141,6 +146,12 @@ final class MeetingSink: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
         NSLog("Jepret: rekam meeting berhenti karena error: %@", error.localizedDescription)
     }
 
+    func recentAudio() async -> (others: [Float], mine: [Float]) {
+        await withCheckedContinuation { done in
+            queue.async { [self] in done.resume(returning: (others.recent, mine?.recent ?? [])) }
+        }
+    }
+
     func finish() async {
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
             queue.async { [self] in
@@ -162,6 +173,8 @@ final class AudioTrackWriter {
     private var inputFormat: AVAudioFormat?
     private let start: CMTime
     private var written: AVAudioFramePosition = 0
+    /// Suara terakhir di memori: file M4A tidak bisa dibaca selama masih ditulis.
+    private(set) var recent: [Float] = []
 
     init(url: URL, start: CMTime) throws {
         self.start = start
@@ -227,6 +240,9 @@ final class AudioTrackWriter {
         do {
             try file?.write(from: buffer)
             written += AVAudioFramePosition(buffer.frameLength)
+            recent.append(contentsOf: UnsafeBufferPointer(start: buffer.floatChannelData![0], count: Int(buffer.frameLength)))
+            let limit = Int(MeetingHelper.window * Meeting.sampleRate)
+            if recent.count > limit * 2 { recent.removeFirst(recent.count - limit) }
         } catch {
             NSLog("Jepret: gagal tulis audio meeting: %@", error.localizedDescription)
         }

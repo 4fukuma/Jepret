@@ -75,6 +75,7 @@ final class MeetingFloat {
     }
 
     var onClick: () -> Void = {}
+    var onHelp: () -> Void = {}
     private(set) var state: State = .idle
     private var meetingOn = false
     private var hits = 0
@@ -82,6 +83,9 @@ final class MeetingFloat {
     private var tick: Timer?
     private let panel: NSPanel
     private let pill = Pill()
+    private let helpPanel: NSPanel
+    private let helpPill = Pill()
+    var frame: NSRect { panel.frame }
 
     static var enabled: Bool {
         get { UserDefaults.standard.object(forKey: "floatMeeting") as? Bool ?? true }
@@ -91,12 +95,22 @@ final class MeetingFloat {
     init() {
         panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 150, height: 32),
                         styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        panel.level = .floating
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        panel.hasShadow = true
-        panel.hidesOnDeactivate = false
+        helpPanel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 128, height: 32),
+                            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        for p in [panel, helpPanel] {
+            p.level = .floating
+            p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+            p.isOpaque = false
+            p.backgroundColor = .clear
+            p.hasShadow = true
+            p.hidesOnDeactivate = false
+        }
+        helpPanel.sharingType = .none
+        helpPanel.contentView = helpPill
+        helpPill.onClick = { [weak self] in self?.onHelp() }
+        helpPill.show("Bantu jawab", symbol: "sparkles", fill: NSColor(white: 0.12, alpha: 0.92), alert: nil,
+                      tip: "Saran jawaban dari 45 detik terakhir (⌘⇧8)")
+        helpPanel.setContentSize(NSSize(width: helpPill.fittingWidth, height: 32))
         panel.contentView = pill
         pill.onClick = { [weak self] in
             guard let self else { return }
@@ -133,6 +147,13 @@ final class MeetingFloat {
     func set(_ state: State) {
         self.state = state
         render()
+        if case .recording = state, panel.isVisible {
+            helpPanel.setFrameOrigin(NSPoint(x: panel.frame.minX, y: panel.frame.minY - 38))
+            if helpPanel.parent == nil { panel.addChildWindow(helpPanel, ordered: .above) }
+        } else {
+            panel.removeChildWindow(helpPanel)
+            helpPanel.orderOut(nil)
+        }
     }
 
     /// Tiap detik: perbarui timer, dan tiap 2 detik cek apakah meeting jalan.
