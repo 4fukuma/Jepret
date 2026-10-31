@@ -41,13 +41,13 @@ Hasilnya `rangkuman.html` (terbuka otomatis di browser) dan `rangkuman.md`. Hala
 ### Bantu jawab
 Saat merekam meeting, klik **Bantu jawab** di bawah tombol melayang atau tekan ⌘⇧8. Jepret mentranskrip 45 detik terakhir dari track yang paling keras dengan model kecil `ggml-small-q5_1.bin`, lalu Claude Sonnet menulis 3 saran siap ucap (±14 detik di M1 8GB). Uji: `Jepret --meeting-help <folder> <detik-mulai> <hasil.txt>`.
 
-### Pre-record 10 menit
-Selama meeting terdeteksi, suara disimpan di memori (bukan file). Saat Rekam ditekan, sampai 10 menit terakhir ikut masuk ke awal rekaman. Kalau tidak direkam, suaranya dibuang. Matikan lewat menu → Pre-record meeting 10 menit.
+### Pre-Record
+Pilih 1, 5, atau 10 menit (atau Mati) dari panah di tombol melayang. Selama meeting terdeteksi, suara disimpan di memori, bukan file. Saat **Record Voice Now** ditekan, durasi itu ikut masuk ke awal rekaman. Kalau tidak direkam, suaranya dibuang.
 
 ### Tombol melayang + pengingat
 Kapsul kecil selalu di atas layar (geser untuk pindah, posisi diingat; matikan lewat menu → Tombol meeting melayang).
-- **Rekam meeting** — klik untuk mulai.
-- **Meeting jalan · Rekam** (garis oranye berkedip) — Discord/browser (Meet)/Zoom/Teams sedang memakai mic + speaker tapi belum direkam.
+- **Record Voice Now** — klik untuk mulai.
+- **Record Voice Now · 3:20** (garis oranye berkedip) — Discord/browser (Meet)/Zoom/Teams sedang memakai mic + speaker tapi belum direkam.
 - **12:34** merah — sedang merekam, klik untuk stop & rangkum.
 - **… · Selesai? Stop** (garis kuning) — mic aplikasi meeting sudah mati ±15 detik tapi rekaman masih jalan.
 Deteksi lewat CoreAudio (macOS 14.4+), tanpa izin tambahan. Cek manual: `Jepret --meeting-detect`.

@@ -15,11 +15,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var meetingBusy = false
     private let meetingFloat = MeetingFloat()
     private var floatItem: NSMenuItem!
-    private var prerollItem: NSMenuItem!
-    private var prerollEnabled: Bool {
-        get { UserDefaults.standard.object(forKey: "meetingPreroll") as? Bool ?? true }
-        set { UserDefaults.standard.set(newValue, forKey: "meetingPreroll") }
-    }
     private let helpPanel = HelpPanel()
     private var helpHotKey: HotKey?
     private var helpBusy = false
@@ -57,9 +52,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         floatItem = NSMenuItem(title: "Tombol meeting melayang", action: #selector(toggleFloat), keyEquivalent: "")
         floatItem.target = self
         menu.addItem(floatItem)
-        prerollItem = NSMenuItem(title: "Pre-record meeting 10 menit", action: #selector(togglePreroll), keyEquivalent: "")
-        prerollItem.target = self
-        menu.addItem(prerollItem)
         menu.addItem(.separator())
         loginItem = NSMenuItem(title: "Buka saat login", action: #selector(toggleLogin), keyEquivalent: "")
         loginItem.target = self
@@ -87,6 +79,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         meetingFloat.onClick = { [weak self] in self?.toggleMeeting() }
         meetingFloat.onHelp = { [weak self] in self?.helpMeeting() }
         meetingFloat.onMeetingChange = { [weak self] _ in self?.updateStandby() }
+        meetingFloat.onPrerollChange = { [weak self] seconds in
+            let old = Meeting.prerollSeconds
+            Meeting.prerollSeconds = seconds
+            self?.meeting.prerollChanged(from: old)
+            self?.updateStandby()
+        }
         meetingFloat.prerollSeconds = { [weak self] in
             self?.meeting.standbySince.map { min(Int(Date().timeIntervalSince($0)), Int(Meeting.prerollSeconds)) }
         }
@@ -110,7 +108,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func menuWillOpen(_ menu: NSMenu) {
         loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
         floatItem.state = MeetingFloat.enabled ? .on : .off
-        prerollItem.state = prerollEnabled ? .on : .off
     }
 
     @objc private func takeShot() {
@@ -225,17 +222,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func updateStandby() {
         Task { @MainActor in
             guard !meeting.isRecording else { return }
-            if prerollEnabled, MeetingFloat.enabled, meetingFloat.meetingOn {
+            if Meeting.prerollSeconds > 0, MeetingFloat.enabled, meetingFloat.meetingOn {
                 do { try await meeting.startStandby() } catch { NSLog("Jepret: pre-record gagal: %@", error.localizedDescription) }
             } else {
                 await meeting.stopStandby()
             }
         }
-    }
-
-    @objc private func togglePreroll() {
-        prerollEnabled.toggle()
-        updateStandby()
     }
 
     private func helpMeeting() {

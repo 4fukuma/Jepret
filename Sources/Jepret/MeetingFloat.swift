@@ -76,6 +76,8 @@ final class MeetingFloat {
 
     var onClick: () -> Void = {}
     var onHelp: () -> Void = {}
+    /// Durasi pre-record diganti lewat dropdown.
+    var onPrerollChange: (Double) -> Void = { _ in }
     /// Dipanggil saat meeting mulai/berhenti terdeteksi.
     var onMeetingChange: (Bool) -> Void = { _ in }
     /// Panjang suara yang tersimpan di memori (detik); nil kalau pre-record tidak jalan.
@@ -91,6 +93,7 @@ final class MeetingFloat {
     private let pill = Pill()
     private let helpPanel: NSPanel
     private let helpPill = Pill()
+    private let menuTarget = MenuTarget()
     var frame: NSRect { panel.frame }
 
     static var enabled: Bool {
@@ -123,6 +126,7 @@ final class MeetingFloat {
             if case .busy = self.state { return }
             self.onClick()
         }
+        pill.onMenu = { [weak self] in self?.showMenu() }
         pill.onMoved = { [weak self] in
             guard let self else { return }
             UserDefaults.standard.set(NSStringFromPoint(self.panel.frame.origin), forKey: "floatMeetingOrigin")
@@ -179,8 +183,8 @@ final class MeetingFloat {
     private func render() {
         switch state {
         case .idle:
-            let saved = prerollSeconds().map { String(format: "Rekam · %d:%02d tersimpan", $0 / 60, $0 % 60) }
-            pill.show(meetingOn ? saved ?? "Meeting jalan · Rekam" : "Rekam meeting", symbol: "record.circle",
+            let saved = prerollSeconds().map { String(format: "Record Voice Now · %d:%02d", $0 / 60, $0 % 60) }
+            pill.show(meetingOn ? saved ?? "Record Voice Now" : "Record Voice Now", symbol: "mic.fill", dropdown: true,
                       fill: NSColor(white: 0.12, alpha: 0.92), alert: meetingOn ? .systemOrange : nil,
                       tip: meetingOn ? "Discord/Meet sedang memakai mic tapi belum direkam — klik untuk mulai (⌘⇧0)"
                                      : "Klik untuk mulai rekam meeting (⌘⇧0). Geser untuk pindah posisi.")
@@ -188,7 +192,7 @@ final class MeetingFloat {
             let s = Int(Date().timeIntervalSince(start))
             let time = s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
                                  : String(format: "%d:%02d", s / 60, s % 60)
-            pill.show(meetingOn || s < 20 ? time : "\(time) · Selesai? Stop", symbol: "stop.circle.fill",
+            pill.show(meetingOn || s < 20 ? time : "\(time) · Selesai? Stop", symbol: "stop.fill",
                       fill: NSColor.systemRed.withAlphaComponent(0.92),
                       alert: meetingOn || s < 20 ? nil : .systemYellow,
                       tip: "Merekam meeting — klik untuk berhenti & rangkum (⌘⇧0)")
@@ -223,6 +227,23 @@ final class MeetingFloat {
         }
     }
 
+    private func showMenu() {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let title = NSMenuItem(title: "Pre-Record", action: nil, keyEquivalent: "")
+        title.isEnabled = false
+        menu.addItem(title)
+        for (label, seconds) in [("1 menit", 60.0), ("5 menit", 300.0), ("10 menit", 600.0), ("Mati", 0.0)] {
+            let item = NSMenuItem(title: label, action: #selector(MenuTarget.pick(_:)), keyEquivalent: "")
+            item.target = menuTarget
+            item.tag = Int(seconds)
+            item.state = Meeting.prerollSeconds == seconds ? .on : .off
+            menu.addItem(item)
+        }
+        menuTarget.onPick = { [weak self] seconds in self?.onPrerollChange(seconds) }
+        menu.popUp(positioning: nil, at: NSPoint(x: pill.bounds.maxX - 150, y: pill.bounds.minY - 4), in: pill)
+    }
+
     private func ensureOnScreen() {
         let frame = panel.frame
         if !NSScreen.screens.contains(where: { $0.visibleFrame.intersects(frame) }), let screen = NSScreen.main {
@@ -231,10 +252,18 @@ final class MeetingFloat {
     }
 }
 
+private final class MenuTarget: NSObject {
+    var onPick: (Double) -> Void = { _ in }
+    @objc func pick(_ sender: NSMenuItem) { onPick(Double(sender.tag)) }
+}
+
 /// Isi tombol: ikon + teks di kapsul. Klik = aksi, seret = pindah.
 private final class Pill: NSView {
     var onClick: () -> Void = {}
     var onMoved: () -> Void = {}
+    var onMenu: () -> Void = {}
+    private let chevron = NSImageView()
+    private var dropdown = false
     private let icon = NSImageView()
     private let label = NSTextField(labelWithString: "")
     private let glow = CALayer()
@@ -249,7 +278,10 @@ private final class Pill: NSView {
         icon.contentTintColor = .white
         label.font = .monospacedDigitSystemFont(ofSize: 12.5, weight: .semibold)
         label.textColor = .white
-        for v in [icon, label] as [NSView] {
+        chevron.image = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: "Pilih durasi Pre-Record")?
+            .withSymbolConfiguration(.init(pointSize: 11, weight: .bold))
+        chevron.contentTintColor = NSColor(white: 1, alpha: 0.75)
+        for v in [icon, label, chevron] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             addSubview(v)
         }
@@ -258,18 +290,22 @@ private final class Pill: NSView {
             icon.centerYAnchor.constraint(equalTo: centerYAnchor),
             label.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 6),
             label.centerYAnchor.constraint(equalTo: centerYAnchor),
+            chevron.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -11),
+            chevron.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    var fittingWidth: CGFloat { ceil(10 + 16 + 6 + label.intrinsicContentSize.width + 12) }
+    var fittingWidth: CGFloat { ceil(10 + 16 + 6 + label.intrinsicContentSize.width + (dropdown ? 34 : 12)) }
 
-    func show(_ text: String, symbol: String, fill: NSColor, alert: NSColor?, tip: String) {
+    func show(_ text: String, symbol: String, dropdown: Bool = false, fill: NSColor, alert: NSColor?, tip: String) {
+        self.dropdown = dropdown
+        chevron.isHidden = !dropdown
         label.stringValue = text
         icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: 14, weight: .semibold))
-        icon.contentTintColor = symbol == "record.circle" ? (alert ?? .systemRed) : .white
+        icon.contentTintColor = symbol == "mic.fill" ? (alert ?? .systemRed) : .white
         layer?.backgroundColor = fill.cgColor
         toolTip = tip
         if let alert {
@@ -307,7 +343,13 @@ private final class Pill: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
-        if dragged { onMoved() } else { onClick() }
+        if dragged {
+            onMoved()
+        } else if dropdown, convert(event.locationInWindow, from: nil).x > bounds.maxX - 30 {
+            onMenu()
+        } else {
+            onClick()
+        }
         dragStart = nil
     }
 }

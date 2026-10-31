@@ -8,8 +8,10 @@ import Security
 // jadi transkrip bisa membedakan "Saya" dan "Peserta".
 
 enum Meeting {
-    /// Panjang pre-record. 10 menit ±40 MB per track di memori.
-    static let prerollSeconds = 600.0
+    /// Panjang pre-record, 0 = mati. 10 menit ±40 MB per track di memori.
+    nonisolated(unsafe) static var prerollSeconds = UserDefaults.standard.object(forKey: "meetingPrerollSeconds") as? Double ?? 600 {
+        didSet { UserDefaults.standard.set(prerollSeconds, forKey: "meetingPrerollSeconds") }
+    }
     static let sampleRate: Double = 16_000   // format yang dipakai Whisper
 
     static var baseFolder: URL {
@@ -72,6 +74,12 @@ final class MeetingRecorder {
         guard stream == nil else { return }
         try await openStream(useMic: true)
         standbySince = Date()
+    }
+
+    /// Durasi diganti: yang benar-benar ada di memori tidak lebih dari batas lama.
+    func prerollChanged(from old: Double) {
+        guard let since = standbySince else { return }
+        standbySince = Date().addingTimeInterval(-min(Date().timeIntervalSince(since), old))
     }
 
     /// Buang suara di memori dan lepas mic.
@@ -235,16 +243,17 @@ final class AudioTrackWriter {
             AVNumberOfChannelsKey: 1,
             AVEncoderBitRateKey: 32_000,
         ], commonFormat: .pcmFormatFloat32, interleaved: false)
+        let saved = Array(recent.suffix(Int(Meeting.prerollSeconds * Meeting.sampleRate)))
         let step = Int(Meeting.sampleRate)
-        for from in stride(from: 0, to: recent.count, by: step) {
-            let count = min(step, recent.count - from)
+        for from in stride(from: 0, to: saved.count, by: step) {
+            let count = min(step, saved.count - from)
             guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(count)) else { continue }
             buffer.frameLength = AVAudioFrameCount(count)
-            recent.withUnsafeBufferPointer { buffer.floatChannelData![0].update(from: $0.baseAddress! + from, count: count) }
+            saved.withUnsafeBufferPointer { buffer.floatChannelData![0].update(from: $0.baseAddress! + from, count: count) }
             try output.write(from: buffer)
         }
         file = output
-        return Double(recent.count) / Meeting.sampleRate
+        return Double(saved.count) / Meeting.sampleRate
     }
 
     func append(_ sampleBuffer: CMSampleBuffer) {
@@ -303,7 +312,7 @@ final class AudioTrackWriter {
             written += AVAudioFramePosition(buffer.frameLength)
             recent.append(contentsOf: UnsafeBufferPointer(start: buffer.floatChannelData![0], count: Int(buffer.frameLength)))
             // Dipotong per menit supaya tidak menggeser array besar setiap kali suara masuk.
-            let limit = Int(Meeting.prerollSeconds * Meeting.sampleRate)
+            let limit = Int(max(Meeting.prerollSeconds, MeetingHelper.window) * Meeting.sampleRate)
             if recent.count > limit + Int(60 * Meeting.sampleRate) { recent.removeFirst(recent.count - limit) }
         } catch {
             NSLog("Jepret: gagal tulis audio meeting: %@", error.localizedDescription)
