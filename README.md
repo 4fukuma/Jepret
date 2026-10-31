@@ -36,6 +36,8 @@ Kebutuhan sekali pasang:
 
 Pakai headset supaya suara peserta tidak masuk ke mic (gema dobel dibuang otomatis, tapi headset lebih bersih).
 
+Hasilnya `rangkuman.html` (terbuka otomatis di browser) dan `rangkuman.md`. Halaman HTML punya angka kunci, keputusan, tugas yang bisa dicentang dan disaring per PIC. Buat ulang tanpa API: `Jepret --meeting-html <folder>`.
+
 ### Tombol melayang + pengingat
 Kapsul kecil selalu di atas layar (geser untuk pindah, posisi diingat; matikan lewat menu → Tombol meeting melayang).
 - **Rekam meeting** — klik untuk mulai.

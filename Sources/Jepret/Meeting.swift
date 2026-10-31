@@ -282,7 +282,7 @@ enum MeetingProcessor {
         let summaryURL = folder.appendingPathComponent("rangkuman.md")
         try ("# Rangkuman — \(folder.lastPathComponent)\n\n_Durasi ±\(duration) · transkrip lengkap: transkrip.md · audio: \(tracks.map(\.0).joined(separator: ", "))_\n\n"
              + summary + "\n").write(to: summaryURL, atomically: true, encoding: .utf8)
-        return summaryURL
+        return (try? MeetingPage.write(folder: folder)) ?? summaryURL
     }
 
     static func transcribe(_ audio: URL, speaker: String, log: URL) async throws -> [TranscriptLine] {
@@ -383,8 +383,10 @@ enum Summarizer {
     Tulis dalam Bahasa Indonesia santai-profesional, Markdown, dengan bagian persis ini:
     ## Ringkasan
     3–6 kalimat: tujuan meeting, apa yang dibahas, hasil akhirnya.
+    ## Angka Kunci
+    2–4 bullet `label: nilai` untuk angka terpenting yang benar-benar disebut (nilai sependek mungkin, mis. `Profit bersih: −Rp92 jt`). Hilangkan bagian ini kalau tidak ada angka penting.
     ## Poin Penting
-    Bullet, paling penting di atas. Sertakan angka, nama, tanggal, harga kalau disebut.
+    Bullet, paling penting di atas. Awali tiap bullet dengan judul tebal `**Topik:**`. Sertakan angka, nama, tanggal, harga kalau disebut.
     ## Keputusan
     Bullet keputusan yang disepakati. Tulis "Belum ada keputusan yang jelas." kalau tidak ada.
     ## Yang Harus Dikerjakan

@@ -91,6 +91,11 @@ MainActor.assumeIsolated {
         exit(0)
     }
 
+    // `--meeting-html <folder>`: buat ulang rangkuman.html dari rangkuman.md, tanpa panggil API.
+    if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--meeting-html" {
+        exit((try? MeetingPage.write(folder: URL(fileURLWithPath: CommandLine.arguments[2]))) == nil ? 1 : 0)
+    }
+
     if CommandLine.arguments.count >= 2, CommandLine.arguments[1] == "--meeting-detect" {
         print(MeetingDetector.report().joined(separator: "\n"))
         exit(0)
