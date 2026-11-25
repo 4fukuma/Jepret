@@ -39,13 +39,26 @@ enum RecordQuality: Int, CaseIterable {
 }
 
 enum RecordAudio: Int, CaseIterable {
-    case none, system, mic
+    // rawValue disimpan di UserDefaults ("recAudio"): jangan ubah urutan, case baru di akhir.
+    case none, system, mic, systemMic
+
+    /// Urutan saat tombol suara diklik.
+    static let cycle: [RecordAudio] = [.none, .system, .systemMic, .mic]
+
+    var next: RecordAudio {
+        let i = RecordAudio.cycle.firstIndex(of: self) ?? 0
+        return RecordAudio.cycle[(i + 1) % RecordAudio.cycle.count]
+    }
+
+    var usesSystem: Bool { self == .system || self == .systemMic }
+    var usesMic: Bool { self == .mic || self == .systemMic }
 
     var symbol: String {
         switch self {
         case .none: return "speaker.slash"
         case .system: return "speaker.wave.2"
         case .mic: return "mic"
+        case .systemMic: return "speaker.wave.2"
         }
     }
 
@@ -53,8 +66,31 @@ enum RecordAudio: Int, CaseIterable {
         switch self {
         case .none: return "Tanpa suara"
         case .system: return "Suara Mac (yang keluar dari speaker)"
-        case .mic: return "Mikrofon"
+        case .mic: return "Mikrofon saja"
+        case .systemMic: return "Suara Mac + Mikrofon (digabung jadi satu suara)"
         }
+    }
+
+    /// Ikon tombol. "Suara Mac + Mikrofon" = speaker dan mic berdampingan.
+    func image(pointSize: CGFloat = 14) -> NSImage? {
+        let config = NSImage.SymbolConfiguration(pointSize: pointSize, weight: .medium)
+        guard self == .systemMic else {
+            return NSImage(systemSymbolName: symbol, accessibilityDescription: hint)?.withSymbolConfiguration(config)
+        }
+        let small = NSImage.SymbolConfiguration(pointSize: pointSize - 3, weight: .medium)
+        guard let speaker = NSImage(systemSymbolName: "speaker.wave.2", accessibilityDescription: nil)?.withSymbolConfiguration(small),
+              let mic = NSImage(systemSymbolName: "mic.fill", accessibilityDescription: nil)?.withSymbolConfiguration(small)
+        else { return nil }
+        let gap: CGFloat = 1
+        let size = NSSize(width: speaker.size.width + gap + mic.size.width, height: max(speaker.size.height, mic.size.height))
+        let image = NSImage(size: size, flipped: false) { _ in
+            speaker.draw(in: NSRect(x: 0, y: (size.height - speaker.size.height) / 2, width: speaker.size.width, height: speaker.size.height))
+            mic.draw(in: NSRect(x: speaker.size.width + gap, y: (size.height - mic.size.height) / 2, width: mic.size.width, height: mic.size.height))
+            return true
+        }
+        image.isTemplate = true
+        image.accessibilityDescription = hint
+        return image
     }
 }
 
@@ -69,7 +105,11 @@ enum RecordSettings {
         set { UserDefaults.standard.set(newValue == 60 ? 60 : 30, forKey: "recFPS") }
     }
     static var audio: RecordAudio {
-        get { RecordAudio(rawValue: UserDefaults.standard.integer(forKey: "recAudio")) ?? .none }
+        // Belum pernah dipilih → Suara Mac (dulu "Tanpa suara", sehingga rekaman tidak bersuara).
+        get {
+            guard UserDefaults.standard.object(forKey: "recAudio") != nil else { return .system }
+            return RecordAudio(rawValue: UserDefaults.standard.integer(forKey: "recAudio")) ?? .system
+        }
         set { UserDefaults.standard.set(newValue.rawValue, forKey: "recAudio") }
     }
 }
@@ -82,13 +122,14 @@ final class Recorder {
     private var border: RecordingBorder?
     private(set) var startedAt: Date?
     private(set) var url: URL?
+    private var audio: RecordAudio = .none
     var isRecording: Bool { stream != nil }
 
     /// `rect` dalam koordinat titik layar `screen` (asal kiri-bawah, seperti NSView).
     func start(screen: NSScreen, rect: NSRect, quality: RecordQuality, audio: RecordAudio,
                outputURL: URL? = nil, showBorder: Bool = true, excludeSelf: Bool = true, fps: Int = 30) async throws {
         guard stream == nil else { return }
-        if audio == .mic {
+        if audio.usesMic {
             let granted = await AVCaptureDevice.requestAccess(for: .audio)
             if !granted { throw RecorderError.micDenied }
             guard #available(macOS 15.0, *) else { throw RecorderError.micNeedsMacOS15 }
@@ -117,9 +158,9 @@ final class Recorder {
         config.pixelFormat = kCVPixelFormatType_32BGRA
         config.sampleRate = 48_000
         config.channelCount = audio == .mic ? 1 : 2
-        config.capturesAudio = audio == .system
+        config.capturesAudio = audio.usesSystem
         config.excludesCurrentProcessAudio = true
-        if #available(macOS 15.0, *), audio == .mic {
+        if #available(macOS 15.0, *), audio.usesMic {
             config.captureMicrophone = true
         }
 
@@ -130,10 +171,10 @@ final class Recorder {
                                      audio: audio)
         let stream = SCStream(filter: filter, configuration: config, delegate: sink)
         try stream.addStreamOutput(sink, type: .screen, sampleHandlerQueue: sink.queue)
-        if audio == .system {
+        if audio.usesSystem {
             try stream.addStreamOutput(sink, type: .audio, sampleHandlerQueue: sink.queue)
         }
-        if #available(macOS 15.0, *), audio == .mic {
+        if #available(macOS 15.0, *), audio.usesMic {
             try stream.addStreamOutput(sink, type: .microphone, sampleHandlerQueue: sink.queue)
         }
         try await stream.startCapture()
@@ -141,6 +182,7 @@ final class Recorder {
         self.stream = stream
         self.sink = sink
         self.url = fileURL
+        self.audio = audio
         self.startedAt = Date()
         if showBorder {
             border = RecordingBorder(rect: rect.offsetBy(dx: screen.frame.minX, dy: screen.frame.minY))
@@ -158,7 +200,16 @@ final class Recorder {
         self.stream = nil
         self.sink = nil
         startedAt = nil
-        return sink.failed ? nil : url
+        guard !sink.failed, let url else { return nil }
+        if audio == .systemMic {
+            // Suara Mac & mic ada di 2 track → gabung jadi 1 track. Gagal = tetap pakai file 2 track.
+            do {
+                try await AudioMix.mixAudioTracks(at: url)
+            } catch {
+                NSLog("Jepret: %@", error.localizedDescription)
+            }
+        }
+        return url
     }
 
     static func newFileURL() -> URL {
@@ -189,7 +240,9 @@ final class RecordingSink: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
     let queue = DispatchQueue(label: "jepret.recording")
     private let writer: AVAssetWriter
     private let videoInput: AVAssetWriterInput
-    private let audioInput: AVAssetWriterInput?
+    /// Suara Mac (SCStream .audio) dan mikrofon (.microphone) di track terpisah.
+    private let systemInput: AVAssetWriterInput?
+    private let micInput: AVAssetWriterInput?
     private var sessionStarted = false
     private var lastVideoTime = CMTime.invalid
     private(set) var failed = false
@@ -211,8 +264,7 @@ final class RecordingSink: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
         videoInput.expectsMediaDataInRealTime = true
         writer.add(videoInput)
 
-        if audio != .none {
-            let channels = audio == .mic ? 1 : 2
+        func audioTrack(_ writer: AVAssetWriter, channels: Int) -> AVAssetWriterInput {
             let a = AVAssetWriterInput(mediaType: .audio, outputSettings: [
                 AVFormatIDKey: kAudioFormatMPEG4AAC,
                 AVSampleRateKey: 48_000,
@@ -221,10 +273,11 @@ final class RecordingSink: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
             ])
             a.expectsMediaDataInRealTime = true
             writer.add(a)
-            audioInput = a
-        } else {
-            audioInput = nil
+            return a
         }
+        // Urutan track: suara Mac dulu, lalu mic (AudioMix.defaultVolumes mengikuti urutan ini).
+        systemInput = audio.usesSystem ? audioTrack(writer, channels: 2) : nil
+        micInput = audio.usesMic ? audioTrack(writer, channels: 1) : nil
 
         guard writer.startWriting() else {
             throw RecorderError.writerFailed(writer.error?.localizedDescription ?? "tidak diketahui")
@@ -250,8 +303,14 @@ final class RecordingSink: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
                 videoInput.append(sampleBuffer)
                 lastVideoTime = time
             }
-        } else if sessionStarted, let audioInput, audioInput.isReadyForMoreMediaData {
-            audioInput.append(sampleBuffer)
+        } else if sessionStarted {
+            let input: AVAssetWriterInput?
+            switch type {
+            case .audio: input = systemInput
+            case .microphone: input = micInput
+            default: input = nil
+            }
+            if let input, input.isReadyForMoreMediaData { input.append(sampleBuffer) }
         }
     }
 
@@ -272,7 +331,8 @@ final class RecordingSink: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
                 let now = CMClockGetTime(CMClockGetHostTimeClock())
                 writer.endSession(atSourceTime: CMTimeMaximum(now, lastVideoTime))
                 videoInput.markAsFinished()
-                audioInput?.markAsFinished()
+                systemInput?.markAsFinished()
+                micInput?.markAsFinished()
                 writer.finishWriting { [self] in
                     if writer.status != .completed {
                         NSLog("Jepret: gagal menutup file: %@", writer.error?.localizedDescription ?? "-")

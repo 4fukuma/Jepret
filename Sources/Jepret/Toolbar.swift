@@ -87,6 +87,8 @@ final class Toolbar: NSView {
 
     private func buildRecordControls() {
         let audio = iconButton(RecordSettings.audio.symbol, RecordSettings.audio.hint, #selector(cycleAudio))
+        audio.image = RecordSettings.audio.image()
+        audio.toolTip = RecordSettings.audio.hint + " — klik untuk ganti"
         audioButton = audio
         stack.addArrangedSubview(audio)
 
@@ -131,11 +133,9 @@ final class Toolbar: NSView {
     }
 
     @objc private func cycleAudio() {
-        let all = RecordAudio.allCases
-        RecordSettings.audio = all[(RecordSettings.audio.rawValue + 1) % all.count]
-        audioButton?.image = NSImage(systemSymbolName: RecordSettings.audio.symbol, accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 14, weight: .medium))
-        audioButton?.toolTip = RecordSettings.audio.hint
+        RecordSettings.audio = RecordSettings.audio.next
+        audioButton?.image = RecordSettings.audio.image()
+        audioButton?.toolTip = RecordSettings.audio.hint + " — klik untuk ganti"
         window?.makeFirstResponder(overlay)
     }
 

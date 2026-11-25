@@ -6,7 +6,7 @@ import AVFoundation
 /// merekamnya, lalu menulis ringkasan ukuran ke <out.mp4>.txt.
 enum RecordTest {
     @MainActor
-    static func run(path: String, quality: RecordQuality, seconds: Double, fps: Int = 30) {
+    static func run(path: String, quality: RecordQuality, seconds: Double, fps: Int = 30, audio: RecordAudio = .none) {
         let screen = NSScreen.main!
         let rect = NSRect(x: 0, y: 0, width: min(1440, screen.frame.width), height: min(900, screen.frame.height - 40))
         let window = NSWindow(contentRect: rect.offsetBy(dx: screen.frame.minX, dy: screen.frame.minY),
@@ -25,7 +25,7 @@ enum RecordTest {
             var report = ""
             do {
                 try await Task.sleep(nanoseconds: 500_000_000)
-                try await recorder.start(screen: screen, rect: rect, quality: quality, audio: .none,
+                try await recorder.start(screen: screen, rect: rect, quality: quality, audio: audio,
                                          outputURL: url, showBorder: false, excludeSelf: false, fps: fps)
                 try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
                 let out = await recorder.stop()
@@ -41,6 +41,13 @@ enum RecordTest {
                 let frames = try await track?.load(.nominalFrameRate) ?? 0
                 report = String(format: "OK %@ %dfps(nominal %.0f) %.0fx%.0f durasi=%.1fs ukuran=%.2fMB => %.1f MB/menit",
                                 quality.label, fps, frames, size.width, size.height, duration, mb, mb / duration * 60)
+                var audioInfo: [String] = []
+                for t in try await asset.loadTracks(withMediaType: .audio) {
+                    let range = try await t.load(.timeRange)
+                    let ch = try await t.load(.formatDescriptions).first?.audioStreamBasicDescription?.mChannelsPerFrame ?? 0
+                    audioInfo.append(String(format: "%dch %.1fs", ch, range.duration.seconds))
+                }
+                report += " suara=\(audio) trackAudio=\(audioInfo.count) [\(audioInfo.joined(separator: ", "))]"
             } catch {
                 report = "ERROR \(error.localizedDescription)"
             }

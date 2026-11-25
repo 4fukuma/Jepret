@@ -4,11 +4,12 @@
 # Rekam Layar macOS tetap berlaku antar build. Tanpa sertifikat → ad-hoc (izin hilang tiap build).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-VERSION="1.8.0"
+VERSION="1.9.0"
 APP="build/Jepret.app"
 
 swift build -c release --arch arm64
 .build/release/Jepret --selftest "$(mktemp -t jepret-selftest).png"
+.build/release/Jepret --mixtest "$(mktemp -d -t jepret-mixtest)"
 
 rm -rf "$APP" build/Jepret.iconset
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"

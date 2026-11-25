@@ -6,7 +6,9 @@ Pengganti Lightshot untuk Mac Apple Silicon. Native Swift/AppKit, tanpa upload k
 - **⌘9** (sama seperti Lightshot), atau ikon kamera di menu bar → seret untuk memilih area.
 - Alat: Pilih/geser (V), Pena (P), Garis (L), Panah (A), Kotak (R), Stabilo (M), Teks (T). Scroll mouse = tebal garis.
 - **⌘C / Enter** salin ke clipboard · **⌘S** simpan PNG · **⌘Z** urungkan · **Esc** batal.
-- **⌘⇧9** rekam layar: pilih area → pilih suara (tanpa / suara Mac / mikrofon) & kualitas → **Rekam** (Enter).
+- **⌘⇧9** rekam layar: pilih area → pilih suara & kualitas → **Rekam** (Enter).
+  - Tombol suara (klik untuk ganti): Tanpa suara → **Suara Mac** (default) → **Suara Mac + Mikrofon** (ikon speaker + mic) → Mikrofon saja.
+  - "Suara Mac + Mikrofon": suara laptop (video, Discord, musik) dan suara Anda direkam ke 2 track, lalu saat berhenti digabung jadi **satu track audio** di MP4 (video tidak di-encode ulang), jadi terdengar di semua pemutar/WhatsApp/sosmed. Suara Mac diturunkan sedikit (75%) supaya suara bicara tidak tenggelam. Mikrofon butuh macOS 15+.
   Berhenti: **⌘⇧9** lagi atau klik ikon merah + timer di menu bar. File MP4 masuk `~/Movies/Jepret`, tersalin ke clipboard, dan ditunjukkan di Finder.
   - Pilihan 30fps (default) atau 60fps (lebih halus, ±1,4× lebih besar: Hemat ±10 MB/menit, Standar ±19 MB/menit).
   - Hemat (HEVC, ukuran tampilan) ±7 MB/menit · Standar (H.264) ±14 MB/menit · Tajam (Retina penuh). Diukur dengan konten bergulir terus; layar yang diam jauh lebih kecil.
@@ -17,7 +19,8 @@ Pengganti Lightshot untuk Mac Apple Silicon. Native Swift/AppKit, tanpa upload k
 ./scripts/build.sh
 rm -rf /Applications/Jepret.app && cp -R build/Jepret.app /Applications/
 ```
-`build.sh` menjalankan uji render (`Jepret --selftest`) sebelum membungkus `.app`.
+`build.sh` menjalankan uji render (`Jepret --selftest`) dan uji gabung suara (`Jepret --mixtest <folder>`: MP4 sintetis 2 nada → 1 track, tanpa memutar suara) sebelum membungkus `.app`.
+Uji rekam nyata: `open -n -W /Applications/Jepret.app --args --record-test <out.mp4> hemat 4 30 systemMic` → ringkasan di `<out.mp4>.txt`.
 
 Catatan: `build.sh` menandatangani dengan sertifikat lokal "Jepret Local Signing" di Keychain login, supaya izin Rekam Layar tetap berlaku antar build. Tanpa sertifikat itu, build jatuh ke ad-hoc dan izin diminta ulang tiap build.
 

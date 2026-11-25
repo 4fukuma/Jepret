@@ -15,6 +15,16 @@ MainActor.assumeIsolated {
         exit(SelfTest.run(outputPath: CommandLine.arguments[2]) ? 0 : 1)
     }
 
+    // `Jepret --mixtest <folder>`: uji penggabungan suara Mac + mic jadi 1 track (tanpa memutar suara).
+    if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--mixtest" {
+        let folder = CommandLine.arguments[2]
+        let sem = DispatchSemaphore(value: 0)
+        nonisolated(unsafe) var ok = false
+        Task.detached { ok = await MixTest.run(folder: folder); sem.signal() }
+        sem.wait()
+        exit(ok ? 0 : 1)
+    }
+
     // `open -n Jepret.app --args --capture-test <out.txt>`: tulis status izin + hasil/error capture asli.
     if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--capture-test" {
         let out = CommandLine.arguments[2]
@@ -37,8 +47,11 @@ MainActor.assumeIsolated {
     if CommandLine.arguments.count >= 5, CommandLine.arguments[1] == "--record-test" {
         let q: RecordQuality = ["hemat": .hemat, "standar": .standar, "tajam": .tajam][CommandLine.arguments[3]] ?? .hemat
         NSApplication.shared.setActivationPolicy(.accessory)
+        // Argumen ke-7 opsional: suara (none|system|mic|systemMic).
+        let audio: RecordAudio = CommandLine.arguments.count >= 7
+            ? (["none": .none, "system": .system, "mic": .mic, "systemMic": .systemMic][CommandLine.arguments[6]] ?? .none) : .none
         RecordTest.run(path: CommandLine.arguments[2], quality: q, seconds: Double(CommandLine.arguments[4]) ?? 10,
-                       fps: CommandLine.arguments.count >= 6 ? Int(CommandLine.arguments[5]) ?? 30 : 30)
+                       fps: CommandLine.arguments.count >= 6 ? Int(CommandLine.arguments[5]) ?? 30 : 30, audio: audio)
         NSApplication.shared.run()
     }
 
