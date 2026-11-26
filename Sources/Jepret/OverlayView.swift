@@ -12,8 +12,34 @@ final class OverlayView: NSView, NSTextFieldDelegate {
     var annotations: [Annotation] = []
     private var current: Annotation?
 
-    var tool: Tool = .select { didSet { toolbar.refresh() } }
-    var color: NSColor = .systemRed { didSet { toolbar.refresh() } }
+    var tool: Tool = .select { didSet { toolbar.refresh(); needsDisplay = true } }
+    var color: NSColor = .systemRed {
+        didSet {
+            if let i = selectedSensor, annotations[i].sensorStyle == .solid {
+                pushHistory()
+                annotations[i].color = color
+                needsDisplay = true
+            }
+            toolbar.refresh()
+        }
+    }
+    var sensorStyle: SensorStyle = SensorStyle.saved {
+        didSet {
+            SensorStyle.saved = sensorStyle
+            if let i = selectedSensor, annotations[i].sensorStyle != sensorStyle {
+                pushHistory()
+                annotations[i].sensorStyle = sensorStyle
+            }
+            toolbar.refresh()
+            needsDisplay = true
+        }
+    }
+    /// Sensor yang sedang dipilih (bisa digeser, diubah ukuran, dihapus).
+    var selectedSensor: Int? { didSet { needsDisplay = true } }
+    private var history: [[Annotation]] = []
+    private var dragSnapshot: [Annotation]?
+    private var flash: String?
+    private(set) lazy var sensorRenderer = SensorRenderer(image: image, scale: scale)
     var lineWidth: CGFloat = 3 { didSet { toolbar.refresh() } }
 
     private enum Drag {
@@ -22,6 +48,8 @@ final class OverlayView: NSView, NSTextFieldDelegate {
         case moving(start: NSPoint, original: NSRect)
         case resizing(handle: Int, original: NSRect)
         case drawing
+        case sensorMoving(index: Int, start: NSPoint, original: NSRect)
+        case sensorResizing(index: Int, handle: Int, original: NSRect)
     }
     private var drag: Drag = .none
 
@@ -71,9 +99,10 @@ final class OverlayView: NSView, NSTextFieldDelegate {
 
         NSGraphicsContext.saveGraphicsState()
         NSBezierPath(rect: sel).addClip()
-        annotations.forEach { $0.draw() }
-        current?.draw()
+        annotations.forEach(drawAnnotation)
+        current.map(drawAnnotation)
         NSGraphicsContext.restoreGraphicsState()
+        drawSensorMarks()
 
         let border = NSBezierPath(rect: sel.insetBy(dx: -0.5, dy: -0.5))
         border.lineWidth = 1
@@ -92,6 +121,56 @@ final class OverlayView: NSView, NSTextFieldDelegate {
         var labelPoint = NSPoint(x: sel.minX, y: sel.maxY + 6)
         if labelPoint.y > bounds.maxY - 22 { labelPoint.y = sel.maxY - 24 }
         drawBadge(label, at: labelPoint)
+
+        if let flash {
+            drawHint(flash, at: NSPoint(x: sel.midX, y: min(sel.maxY - 24, bounds.maxY - 40)))
+        }
+    }
+
+    private func drawAnnotation(_ a: Annotation) {
+        if a.tool == .sensor { sensorRenderer.draw(a) } else { a.draw() }
+    }
+
+    /// Garis putus-putus untuk saran Sensor otomatis + pegangan sensor terpilih. Hanya di layar.
+    private func drawSensorMarks() {
+        for (i, a) in annotations.enumerated() where a.tool == .sensor && (a.suggested || i == selectedSensor) {
+            let path = NSBezierPath(roundedRect: a.rect.insetBy(dx: -1.5, dy: -1.5), xRadius: 4, yRadius: 4)
+            path.lineWidth = 1.5
+            if a.suggested && i != selectedSensor {
+                path.setLineDash([5, 3], count: 2, phase: 0)
+                NSColor.systemOrange.setStroke()
+            } else {
+                NSColor.systemBlue.setStroke()
+            }
+            path.stroke()
+        }
+        if let i = selectedSensor, i < annotations.count {
+            for h in handleRects(for: annotations[i].rect, size: 6) {
+                NSColor.white.setFill()
+                NSBezierPath(ovalIn: h).fill()
+                NSColor.systemBlue.setStroke()
+                NSBezierPath(ovalIn: h).stroke()
+            }
+        }
+    }
+
+    private func sensorIndex(at p: NSPoint) -> Int? {
+        annotations.indices.reversed().first { annotations[$0].tool == .sensor && annotations[$0].rect.contains(p) }
+    }
+
+    func pushHistory() {
+        history.append(annotations)
+        if history.count > 100 { history.removeFirst() }
+    }
+
+    private func showFlash(_ text: String) {
+        flash = text
+        needsDisplay = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+            guard self?.flash == text else { return }
+            self?.flash = nil
+            self?.needsDisplay = true
+        }
     }
 
     private func drawHint(_ text: String, at center: NSPoint) {
@@ -119,8 +198,7 @@ final class OverlayView: NSView, NSTextFieldDelegate {
         (text as NSString).draw(at: NSPoint(x: box.minX + 6, y: box.minY + 3), withAttributes: attrs)
     }
 
-    private func handleRects(for r: NSRect) -> [NSRect] {
-        let s: CGFloat = 7
+    private func handleRects(for r: NSRect, size s: CGFloat = 7) -> [NSRect] {
         let pts = [
             NSPoint(x: r.minX, y: r.minY), NSPoint(x: r.midX, y: r.minY), NSPoint(x: r.maxX, y: r.minY),
             NSPoint(x: r.maxX, y: r.midY),
@@ -135,6 +213,23 @@ final class OverlayView: NSView, NSTextFieldDelegate {
     override func mouseDown(with event: NSEvent) {
         commitText()
         let p = convert(event.locationInWindow, from: nil)
+
+        if let sel = selection, mode == .shot {
+            // Pegangan sensor terpilih didahulukan dari pegangan area.
+            if let i = selectedSensor, i < annotations.count,
+               let h = handleRects(for: annotations[i].rect, size: 6).firstIndex(where: { $0.insetBy(dx: -4, dy: -4).contains(p) }) {
+                dragSnapshot = annotations
+                drag = .sensorResizing(index: i, handle: h, original: annotations[i].rect)
+                return
+            }
+            if sel.contains(p), tool == .select || tool == .sensor, let i = sensorIndex(at: p) {
+                selectedSensor = i
+                dragSnapshot = annotations
+                drag = .sensorMoving(index: i, start: p, original: annotations[i].rect)
+                return
+            }
+            selectedSensor = nil
+        }
 
         if let sel = selection {
             if let h = handleRects(for: sel).firstIndex(where: { $0.insetBy(dx: -5, dy: -5).contains(p) }) {
@@ -152,7 +247,7 @@ final class OverlayView: NSView, NSTextFieldDelegate {
                 case .text:
                     beginText(at: p)
                 default:
-                    current = Annotation(tool: tool, points: [p], color: color, width: lineWidth)
+                    current = Annotation(tool: tool, points: [p], color: color, width: lineWidth, sensorStyle: sensorStyle)
                     drag = .drawing
                 }
                 return
@@ -162,6 +257,8 @@ final class OverlayView: NSView, NSTextFieldDelegate {
         // Klik di luar area: mulai pilih area baru.
         selection = nil
         annotations.removeAll()
+        history.removeAll()
+        selectedSensor = nil
         toolbar.isHidden = true
         drag = .creating(start: p)
         needsDisplay = true
@@ -190,6 +287,15 @@ final class OverlayView: NSView, NSTextFieldDelegate {
                 a.points = [a.points[0], p]
             }
             current = a
+        case .sensorMoving(let i, let start, let original):
+            guard let sel = selection else { return }
+            var r = original.offsetBy(dx: (p.x - start.x).rounded(), dy: (p.y - start.y).rounded())
+            r.origin.x = min(max(r.origin.x, sel.minX - r.width + 4), sel.maxX - 4)
+            r.origin.y = min(max(r.origin.y, sel.minY - r.height + 4), sel.maxY - 4)
+            setSensorRect(i, r)
+        case .sensorResizing(let i, let handle, let original):
+            let r = rounded(resize(original, handle: handle, to: p))
+            if r.width >= 4, r.height >= 4 { setSensorRect(i, r) }
         }
         layoutToolbar()
         needsDisplay = true
@@ -202,8 +308,24 @@ final class OverlayView: NSView, NSTextFieldDelegate {
                 selection = nil
             }
         case .drawing:
-            if let a = current { annotations.append(a) }
+            if var a = current {
+                if a.tool == .sensor {
+                    a.points = [a.points[0], a.points.last ?? a.points[0]].map { CGPoint(x: $0.x.rounded(), y: $0.y.rounded()) }
+                    if a.rect.width >= 4, a.rect.height >= 4 {
+                        pushHistory()
+                        annotations.append(a)
+                        selectedSensor = annotations.count - 1
+                    }
+                } else {
+                    pushHistory()
+                    annotations.append(a)
+                }
+            }
             current = nil
+        case .sensorMoving, .sensorResizing:
+            if let snap = dragSnapshot, sensorChanged { history.append(snap) }
+            dragSnapshot = nil
+            sensorChanged = false
         default:
             break
         }
@@ -216,6 +338,15 @@ final class OverlayView: NSView, NSTextFieldDelegate {
         let delta = event.scrollingDeltaY
         guard abs(delta) > 0.5 else { return }
         lineWidth = min(30, max(1, lineWidth + (delta > 0 ? 1 : -1)))
+    }
+
+    private var sensorChanged = false
+
+    private func setSensorRect(_ i: Int, _ r: NSRect) {
+        guard i < annotations.count else { return }
+        annotations[i].points = [r.origin, CGPoint(x: r.maxX, y: r.maxY)]
+        annotations[i].suggested = false
+        sensorChanged = true
     }
 
     private func clamp(_ p: NSPoint) -> NSPoint {
@@ -285,6 +416,7 @@ final class OverlayView: NSView, NSTextFieldDelegate {
             // Kotak diperlebar ke kanan & bawah saja supaya posisi atasnya tetap.
             let f = field.frame
             a.textRect = NSRect(x: f.minX + 2, y: f.minY - 20, width: f.width + 200, height: f.height + 20)
+            pushHistory()
             annotations.append(a)
         }
         field.removeFromSuperview()
@@ -323,6 +455,10 @@ final class OverlayView: NSView, NSTextFieldDelegate {
             return
         }
         guard mode == .shot else { super.keyDown(with: event); return }
+        if event.keyCode == 51 || event.keyCode == 117 {                        // Delete / ⌦
+            deleteSelectedSensor()
+            return
+        }
         switch event.charactersIgnoringModifiers?.lowercased() {
         case "v": tool = .select
         case "p": tool = .pen
@@ -331,6 +467,15 @@ final class OverlayView: NSView, NSTextFieldDelegate {
         case "r": tool = .rect
         case "m": tool = .marker
         case "t": tool = .text
+        case "s":
+            // S pertama: alat Sensor. S lagi: ganti gaya (Blur → Mozaik → Kotak).
+            if tool == .sensor {
+                sensorStyle = sensorStyle.next
+                showFlash("Sensor: \(sensorStyle.label)")
+            } else {
+                tool = .sensor
+                showFlash("Sensor: \(sensorStyle.label)  ·  S lagi untuk ganti gaya")
+            }
         default: super.keyDown(with: event)
         }
     }
@@ -338,9 +483,60 @@ final class OverlayView: NSView, NSTextFieldDelegate {
     // MARK: - Aksi
 
     func undo() {
-        guard !annotations.isEmpty else { return }
-        annotations.removeLast()
+        guard let previous = history.popLast() else { return }
+        annotations = previous
+        selectedSensor = nil
         needsDisplay = true
+    }
+
+    func deleteSelectedSensor() {
+        guard let i = selectedSensor, i < annotations.count else { return }
+        pushHistory()
+        annotations.remove(at: i)
+        selectedSensor = nil
+    }
+
+    /// Potongan piksel asli area pilihan (tanpa anotasi).
+    private func croppedOriginal() -> CGImage? {
+        guard let sel = selection else { return nil }
+        let crop = CGRect(x: sel.minX * scale, y: (bounds.height - sel.maxY) * scale,
+                          width: sel.width * scale, height: sel.height * scale).integral
+        return image.cropping(to: crop)
+    }
+
+    /// Sensor otomatis: OCR area pilihan, tandai email / nomor telepon / angka ≥8 digit.
+    func autoSensor() {
+        guard let sel = selection, let piece = croppedOriginal() else { return }
+        showFlash("Mencari data sensitif…")
+        let style = sensorStyle, color = self.color, width = lineWidth
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let boxes = SensitiveText.detect(in: piece)
+            DispatchQueue.main.async {
+                guard let self, self.selection == sel else { return }
+                let existing = self.annotations.filter { $0.tool == .sensor }.map(\.rect)
+                let found: [Annotation] = boxes.compactMap { b in
+                    let r = NSRect(x: sel.minX + b.minX * sel.width, y: sel.minY + b.minY * sel.height,
+                                   width: b.width * sel.width, height: b.height * sel.height)
+                        .insetBy(dx: -3, dy: -2).integral.intersection(sel)
+                    guard r.width >= 4, r.height >= 4,
+                          !existing.contains(where: { $0.intersection(r).width * $0.intersection(r).height > r.width * r.height * 0.6 })
+                    else { return nil }
+                    var a = Annotation(tool: .sensor, points: [r.origin, CGPoint(x: r.maxX, y: r.maxY)],
+                                       color: color, width: width, sensorStyle: style)
+                    a.suggested = true
+                    return a
+                }
+                if found.isEmpty {
+                    self.showFlash("Tidak ada email / nomor / ID yang terdeteksi")
+                    return
+                }
+                self.pushHistory()
+                self.annotations.append(contentsOf: found)
+                self.selectedSensor = nil
+                self.tool = .sensor
+                self.showFlash("\(found.count) saran sensor · klik lalu Delete untuk buang")
+            }
+        }
     }
 
     func startRecording() {
@@ -373,7 +569,7 @@ final class OverlayView: NSView, NSTextFieldDelegate {
         ctx.translateBy(x: -sel.minX, y: -sel.minY)
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
-        annotations.forEach { $0.draw() }
+        annotations.forEach(drawAnnotation)
         NSGraphicsContext.restoreGraphicsState()
         return ctx.makeImage()
     }

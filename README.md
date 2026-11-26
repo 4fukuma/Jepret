@@ -4,7 +4,13 @@ Pengganti Lightshot untuk Mac Apple Silicon. Native Swift/AppKit, tanpa upload k
 
 ## Pakai
 - **⌘9** (sama seperti Lightshot), atau ikon kamera di menu bar → seret untuk memilih area.
-- Alat: Pilih/geser (V), Pena (P), Garis (L), Panah (A), Kotak (R), Stabilo (M), Teks (T). Scroll mouse = tebal garis.
+- Alat: Pilih/geser (V), Pena (P), Garis (L), Panah (A), Kotak (R), Stabilo (M), Teks (T), Sensor (S). Scroll mouse = tebal garis.
+- **Sensor (S)** — tarik kotak di atas data (ID, email, nama PT) untuk menyamarkannya. 3 gaya, pilih lewat tombol kecil di sebelah ikon Sensor atau tekan **S** lagi untuk ganti; pilihan terakhir diingat:
+  - **Blur** — Gaussian kuat (tepi di-clamp, tanpa bayangan gelap), tak terbaca.
+  - **Mozaik halus** — blok piksel seukuran ±⅓ tinggi area + blur tipis supaya rapi.
+  - **Kotak solid** — kotak bersudut bulat, warna sesuai pilihan.
+  Efek dihitung dari piksel asli dan ikut tertanam di hasil salin/PNG (sama persis dengan preview, teks asli tidak tersimpan). Klik sensor untuk memilih → geser, tarik pegangan untuk ubah ukuran, **Delete** untuk hapus.
+  - **Sensor otomatis** (ikon tongkat ajaib): OCR lokal (Vision) mencari email, nomor telepon, dan angka ≥8 digit (NIK/rekening), lalu memasang sensor bergaris oranye. Klik + Delete untuk membuang saran yang tidak perlu.
 - **⌘C / Enter** salin ke clipboard · **⌘S** simpan PNG · **⌘Z** urungkan · **Esc** batal.
 - **⌘⇧9** rekam layar: pilih area → pilih suara & kualitas → **Rekam** (Enter).
   - Tombol suara (klik untuk ganti): Tanpa suara → **Suara Mac** (default) → **Suara Mac + Mikrofon** (ikon speaker + mic) → Mikrofon saja.
@@ -19,7 +25,7 @@ Pengganti Lightshot untuk Mac Apple Silicon. Native Swift/AppKit, tanpa upload k
 ./scripts/build.sh
 rm -rf /Applications/Jepret.app && cp -R build/Jepret.app /Applications/
 ```
-`build.sh` menjalankan uji render (`Jepret --selftest`) dan uji gabung suara (`Jepret --mixtest <folder>`: MP4 sintetis 2 nada → 1 track, tanpa memutar suara) sebelum membungkus `.app`.
+`build.sh` menjalankan uji render (`Jepret --selftest`, termasuk uji Sensor: blur/mozaik/kotak pada gambar sintetis lalu OCR Vision memastikan email/NIK/telepon/nama tidak terbaca lagi) dan uji gabung suara (`Jepret --mixtest <folder>`: MP4 sintetis 2 nada → 1 track, tanpa memutar suara) sebelum membungkus `.app`.
 Uji rekam nyata: `open -n -W /Applications/Jepret.app --args --record-test <out.mp4> hemat 4 30 systemMic` → ringkasan di `<out.mp4>.txt`.
 
 Catatan: `build.sh` menandatangani dengan sertifikat lokal "Jepret Local Signing" di Keychain login, supaya izin Rekam Layar tetap berlaku antar build. Tanpa sertifikat itu, build jatuh ke ad-hoc dan izin diminta ulang tiap build.

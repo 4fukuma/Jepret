@@ -42,12 +42,20 @@ final class Toolbar: NSView {
             (.rect, "rectangle", "Kotak (R)"),
             (.marker, "highlighter", "Stabilo (M)"),
             (.text, "textformat", "Teks (T)"),
+            (.sensor, "eye.slash", "Sensor (S): tarik kotak untuk menyamarkan data. Tekan S lagi untuk ganti gaya"),
         ]
         for (tool, symbol, tip) in tools {
             let b = iconButton(symbol, tip, #selector(pickTool(_:)))
             toolButtons.append((tool, b))
             stack.addArrangedSubview(b)
         }
+        let style = iconButton(SensorStyle.saved.symbol, "", #selector(pickSensorStyle(_:)))
+        style.widthAnchor.constraint(equalToConstant: 22).isActive = true
+        styleButton = style
+        stack.addArrangedSubview(style)
+        stack.addArrangedSubview(iconButton("wand.and.stars",
+            "Sensor otomatis: cari email, nomor telepon, dan angka panjang (≥8 digit, mis. NIK/rekening) lalu sensor. Saran bergaris oranye; klik + Delete untuk buang",
+            #selector(autoSensor)))
 
         stack.addArrangedSubview(separator())
         for c in Toolbar.palette {
@@ -81,6 +89,7 @@ final class Toolbar: NSView {
 
     // MARK: - Mode rekam
 
+    private var styleButton: NSButton?
     private var audioButton: NSButton?
     private var qualityButton: NSButton?
     private var fpsButton: NSButton?
@@ -164,6 +173,11 @@ final class Toolbar: NSView {
         }
         for s in swatches { s.selected = s.color == overlay.color }
         widthLabel.stringValue = "\(Int(overlay.lineWidth))px"
+        let style = overlay.sensorStyle
+        styleButton?.image = NSImage(systemSymbolName: style.symbol, accessibilityDescription: style.label)?
+            .withSymbolConfiguration(.init(pointSize: 11, weight: .medium))
+        styleButton?.toolTip = "Gaya sensor: \(style.label) — klik untuk pilih (Blur, Mozaik halus, Kotak solid)"
+        styleButton?.contentTintColor = overlay.tool == .sensor ? .systemBlue : NSColor(white: 0.7, alpha: 1)
     }
 
     private func iconButton(_ symbol: String, _ tip: String, _ action: Selector) -> NSButton {
@@ -192,6 +206,32 @@ final class Toolbar: NSView {
     @objc private func pickTool(_ sender: NSButton) {
         guard let tool = toolButtons.first(where: { $0.1 === sender })?.0 else { return }
         overlay?.tool = tool
+        window?.makeFirstResponder(overlay)
+    }
+
+    @objc private func pickSensorStyle(_ sender: NSButton) {
+        guard let overlay else { return }
+        let menu = NSMenu()
+        for style in SensorStyle.allCases {
+            let item = NSMenuItem(title: style.label, action: #selector(setSensorStyle(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = style.rawValue
+            item.image = NSImage(systemSymbolName: style.symbol, accessibilityDescription: nil)
+            item.state = style == overlay.sensorStyle ? .on : .off
+            menu.addItem(item)
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height + 4), in: sender)
+        window?.makeFirstResponder(overlay)
+    }
+
+    @objc private func setSensorStyle(_ item: NSMenuItem) {
+        guard let raw = item.representedObject as? String, let style = SensorStyle(rawValue: raw) else { return }
+        overlay?.sensorStyle = style
+        overlay?.tool = .sensor
+    }
+
+    @objc private func autoSensor() {
+        overlay?.autoSensor()
         window?.makeFirstResponder(overlay)
     }
 
