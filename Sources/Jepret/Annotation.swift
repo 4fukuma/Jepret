@@ -1,7 +1,7 @@
 import AppKit
 
 enum Tool: CaseIterable {
-    case select, pen, line, arrow, rect, marker, text
+    case select, pen, line, arrow, rect, marker, text, sensor
 }
 
 struct Annotation {
@@ -11,6 +11,17 @@ struct Annotation {
     var width: CGFloat
     var text: String = ""
     var textRect: CGRect = .zero
+    var sensorStyle: SensorStyle = .blur
+    /// Saran dari Sensor otomatis: sudah menyensor, ditandai garis putus-putus di preview saja.
+    var suggested = false
+
+    /// Kotak ternormalisasi dari titik awal & akhir (dipakai Kotak dan Sensor).
+    var rect: CGRect {
+        guard let first = points.first else { return .zero }
+        let last = points.last ?? first
+        return CGRect(x: min(first.x, last.x), y: min(first.y, last.y),
+                      width: abs(last.x - first.x), height: abs(last.y - first.y))
+    }
 
     static func font(forWidth width: CGFloat) -> NSFont {
         NSFont.systemFont(ofSize: 14 + width * 2, weight: .semibold)
@@ -23,8 +34,8 @@ struct Annotation {
         color.set()
 
         switch tool {
-        case .select:
-            break
+        case .select, .sensor:
+            break   // Sensor digambar oleh SensorRenderer (butuh piksel asli).
 
         case .pen, .marker:
             let path = NSBezierPath()
