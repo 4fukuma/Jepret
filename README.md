@@ -39,7 +39,7 @@ Catatan: `build.sh` menandatangani dengan sertifikat lokal "Jepret Local Signing
 Hasil di `~/Documents/Jepret Meeting/Meeting <tanggal>/`: `rangkuman.md`, `transkrip.md`, `suara-peserta.m4a`, `suara-saya.m4a` (±16 MB/jam per track), dan kalau **Rekam layar juga** nyala: `layar.mp4` + folder `layar/`.
 
 ### Rekam layar juga (bawaan nyala)
-Saat rekam meeting, tampilan utama (layar yang ada menu bar) ikut direkam penuh ke `layar.mp4` (Hemat, HEVC, 30fps, ukuran tampilan, tanpa suara; suara tetap di 2 track m4a). Jendela Jepret (tombol melayang, Bantu jawab) tidak ikut terekam. Matikan/nyalakan lewat menu → **Rekam layar juga**, atau panah di tombol melayang; pilihan diingat.
+Saat rekam meeting, tampilan utama (layar yang ada menu bar) ikut direkam penuh ke `layar.mp4` (Hemat, HEVC, 30fps, ukuran tampilan, tanpa suara; suara tetap di 2 track m4a). Jendela Jepret (tombol melayang, Bantu jawab) tidak ikut terekam. Matikan/nyalakan lewat menu → **Rekam layar juga**, atau klik kanan tab rekam di tepi layar; pilihan diingat.
 - **Gambar kunci** di `layar/` (JPG 1280px, ±40–200 KB): diambil saat mulai, tiap 30 detik selama layar bergerak, dan saat layar berubah besar (>6% piksel berubah warna) lalu diam lagi (≥2 detik sejak gambar sebelumnya). Nama file = detik di `layar.mp4` (`00-12-34.jpg`). Daftar + alasannya di `layar/info.json`.
 - **Rangkuman**: Claude menerima transkrip + maks. 40 gambar kunci yang paling berbeda (dipilih otomatis), lalu menambah bagian **Yang Terlihat di Layar** (momen penting + menitnya) dan memakai angka/teks di layar untuk bagian lain. ±1.400 token per gambar.
 - **Stempel waktu** di `transkrip.md` dan rangkuman = detik di `layar.mp4`. Suara pre-record sebelum layar mulai direkam ditulis negatif (`[-01:20]`).
@@ -60,13 +60,15 @@ Hasilnya `rangkuman.html` (terbuka otomatis di browser) dan `rangkuman.md`. Hala
 Saat merekam meeting, klik **Bantu jawab** di bawah tombol melayang atau tekan ⌘⇧8. Jepret mentranskrip 45 detik terakhir dari track yang paling keras dengan model kecil `ggml-small-q5_1.bin`, lalu Claude Sonnet menulis 3 saran siap ucap (±14 detik di M1 8GB). Uji: `Jepret --meeting-help <folder> <detik-mulai> <hasil.txt>`.
 
 ### Pre-Record
-Pilih 1, 5, atau 10 menit (atau Mati) dari panah di tombol melayang. Selama meeting terdeteksi, suara disimpan di memori, bukan file. Saat **Record Voice Now** ditekan, durasi itu ikut masuk ke awal rekaman. Kalau tidak direkam, suaranya dibuang.
+Pilih 1, 5, atau 10 menit (atau Mati) lewat klik kanan (atau tahan) tab rekam di tepi layar. Selama meeting terdeteksi, suara disimpan di memori, bukan file. Saat **REKAM MEETING** diklik, durasi itu ikut masuk ke awal rekaman. Kalau tidak direkam, suaranya dibuang.
 
 ### Tombol melayang + pengingat
-Kapsul kecil menempel di tepi kanan (atau kiri) layar MacBook, ±60% tersembunyi di luar tepi; dekatkan kursor dan tombol keluar penuh. Selalu di atas jendela lain, ikut di semua Spaces dan layar penuh (matikan lewat menu → Tombol meeting melayang).
-- **Seret** naik-turun sepanjang tepi; gerakan < 5 pt tetap dihitung klik. Dilepas jauh dari tepi → menempel lagi ke tepi terdekat (kiri/kanan). Sisi + tinggi diingat.
+Tab hitam ramping (28 pt) menempel rata di tepi kanan (atau kiri) layar MacBook, selalu terlihat penuh: ikon mic kecil di atas, teks vertikal **REKAM MEETING**; saat merekam **● 12:34 BERHENTI**. Selalu di atas jendela lain, ikut di semua Spaces dan layar penuh (matikan lewat menu → Tombol meeting melayang).
+- **Klik** = mulai/berhenti. **Klik kanan, Ctrl-klik, atau tahan 0,5 detik** = opsi (Pre-Record, Rekam layar juga). Bantu jawab muncul di samping tab saat merekam.
+- **Seret** naik-turun sepanjang tepi; gerakan < 5 pt tetap dihitung klik. Dilepas jauh dari tepi → menempel lagi ke tepi terdekat; di tepi kiri teks dibaca dari bawah ke atas. Sisi + tinggi diingat.
 - Tidak naik ke pita atas layar (±56 pt di bawah menu bar), jadi tidak menutupi tombol merah-kuning-hijau jendela yang dimaksimalkan; tidak turun ke Dock.
 - Monitor eksternal dicabut/dipasang → tetap di layar MacBook dan dijepit ke dalam batas layar. Laptop tertutup → layar utama.
+- Garis tepi berkedip oranye = meeting terdeteksi tapi belum direkam; kuning = meeting sepertinya selesai tapi rekaman masih jalan.
 - Uji: `open -n -W build/Jepret.app --args --float-dock-test <folder>` (posisi uji sendiri, pengaturan tidak disentuh) → `tes-tepi.txt` + potongan screenshot.
 - **Record Voice Now** — klik untuk mulai.
 - **Record Voice Now · 3:20** (garis oranye berkedip) — Discord/browser (Meet)/Zoom/Teams sedang memakai mic + speaker tapi belum direkam.

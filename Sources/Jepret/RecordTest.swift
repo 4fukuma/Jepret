@@ -176,7 +176,7 @@ enum MeetingScreenTest {
     }
 }
 
-/// `open -n -W Jepret.app --args --float-dock-test <folder>`: uji tombol melayang di tepi layar MacBook
+/// `open -n -W Jepret.app --args --float-dock-test <folder>`: uji tab rekam di tepi layar MacBook
 /// (posisi uji sendiri, pengaturan pemakai tidak disentuh). Laporan + potongan screenshot di <folder>.
 enum FloatDockTest {
     @MainActor
@@ -184,7 +184,6 @@ enum FloatDockTest {
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         MeetingFloat.persist = false
         let float = MeetingFloat()
-        float.hoverEnabled = false
         float.setVisible(true)
         Task { @MainActor in
             var lines: [String] = []
@@ -201,8 +200,7 @@ enum FloatDockTest {
                 }
                 let f = float.panelFrame
                 let s = screen.backingScaleFactor
-                var area = NSRect(x: f.minX - 240, y: f.minY - 50, width: f.width + 480, height: f.height + 100)
-                area = area.intersection(screen.frame)
+                let area = NSRect(x: f.minX - 260, y: f.minY - 40, width: f.width + 520, height: f.height + 80).intersection(screen.frame)
                 let crop = CGRect(x: (area.minX - screen.frame.minX) * s, y: (screen.frame.maxY - area.maxY) * s,
                                   width: area.width * s, height: area.height * s)
                 guard let part = image.cropping(to: crop),
@@ -213,53 +211,55 @@ enum FloatDockTest {
             guard let screen = MeetingFloat.homeScreen() else { exit(1) }
             let id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0
             let v = screen.visibleFrame
-            let band = MeetingFloat.band(on: screen)
+            let area = MeetingFloat.area(on: screen)
             lines.append("layar: \(screen.localizedName) bawaan=\(CGDisplayIsBuiltin(id) != 0) layar-total=\(NSScreen.screens.count) visible=\(NSStringFromRect(v))")
             try? await Task.sleep(nanoseconds: 300_000_000)
 
-            let full = float.frame(expanded: true).width
             var f = float.panelFrame
-            check("1 menempel tepi kanan", near(f.maxX, v.maxX), "maxX=\(f.maxX) tepi=\(v.maxX)")
-            let hidden = 1 - f.width / full
-            check("1 ±60% tersembunyi", f.width == 34 || abs(hidden - 0.6) < 0.03, String(format: "terlihat %.0f dari %.0f pt (%.0f%% tersembunyi)", f.width, full, hidden * 100))
-            await shot("1-kanan-sembunyi.png")
+            check("1 rata di tepi kanan, tanpa celah", near(f.maxX, v.maxX, 0.01), "maxX=\(f.maxX) tepi=\(v.maxX) tepi-fisik=\(screen.frame.maxX)")
+            check("1 tab ramping vertikal", f.width >= 28 && f.width <= 32 && f.height >= 150 && f.height <= 260, "\(Int(f.width))×\(Int(f.height)) pt")
+            check("1 sudut bulat hanya sisi dalam (kiri)", float.roundedCorners == [.layerMinXMinYCorner, .layerMinXMaxYCorner])
+            check("1 teks atas→bawah", float.textRotation == -90 && float.title == "REKAM MEETING", float.title)
+            await shot("1-kanan-diam.png")
 
-            float.setExpanded(true, animated: false)
+            float.simulateMeeting(true)
+            float.set(.recording(Date().addingTimeInterval(-754)))
+            try? await Task.sleep(nanoseconds: 200_000_000)
             f = float.panelFrame
-            check("2 keluar penuh saat didekati", near(f.width, full) && near(f.maxX, v.maxX), "lebar=\(f.width)")
-            await shot("2-kanan-keluar.png")
+            check("2 merekam: ● 12:34 BERHENTI, tetap rata kanan", float.title == "12:34 BERHENTI" && near(f.maxX, v.maxX, 0.01), "\(float.title) \(Int(f.width))×\(Int(f.height))")
+            await shot("2-kanan-rekam.png")
+            float.set(.idle)
+            float.simulateMeeting(false)
 
             float.simulateDrag(to: NSPoint(x: v.minX + 260, y: v.midY))
             try? await Task.sleep(nanoseconds: 300_000_000)
             f = float.panelFrame
-            check("3 dilepas dekat kiri → snap ke kiri", MeetingFloat.side == .left && near(f.minX, v.minX), "minX=\(f.minX)")
-            check("3 tinggi ikut posisi lepas", near(f.minY, min(max(v.midY, band.lowerBound), band.upperBound), 2), "y=\(f.minY)")
-            await shot("3-kiri-keluar.png")
-            float.setExpanded(false, animated: false)
-            f = float.panelFrame
-            check("3 kiri tersembunyi, tetap di tepi", near(f.minX, v.minX) && f.width < full, "lebar=\(f.width)")
-            await shot("4-kiri-sembunyi.png")
+            check("3 dilepas dekat kiri → snap kiri, rata tepi", MeetingFloat.side == .left && near(f.minX, v.minX, 0.01), "minX=\(f.minX)")
+            check("3 kiri: teks dibalik (bawah→atas), sudut bulat di kanan",
+                  float.textRotation == 90 && float.roundedCorners == [.layerMaxXMinYCorner, .layerMaxXMaxYCorner])
+            check("3 tinggi ikut posisi lepas", near(f.minY, v.midY, 2), "y=\(f.minY) dilepas di \(v.midY)")
+            await shot("3-kiri-diam.png")
 
             float.simulateDrag(to: NSPoint(x: v.midX + 300, y: v.maxY + 600))
             try? await Task.sleep(nanoseconds: 300_000_000)
             f = float.panelFrame
-            check("5 seret ke luar atas → snap kanan + dijepit di bawah pita judul jendela",
-                  MeetingFloat.side == .right && near(f.maxX, v.maxX) && f.maxY <= v.maxY - MeetingFloat.titleBarBand + 0.5,
+            check("4 seret ke luar atas → snap kanan, di bawah pita judul jendela",
+                  MeetingFloat.side == .right && near(f.maxX, v.maxX, 0.01) && f.maxY <= v.maxY - MeetingFloat.titleBarBand + 0.5,
                   "maxY=\(f.maxY) batas=\(v.maxY - MeetingFloat.titleBarBand)")
-            float.simulateDrag(to: NSPoint(x: v.maxX - 40, y: v.minY - 400))
+            float.simulateDrag(to: NSPoint(x: v.maxX - 20, y: v.minY - 400))
             try? await Task.sleep(nanoseconds: 300_000_000)
             f = float.panelFrame
-            check("6 seret ke bawah layar → dijepit di atas Dock", near(f.minY, band.lowerBound), "y=\(f.minY)")
+            check("5 seret ke bawah → di atas Dock", near(f.minY, area.lowerBound), "y=\(f.minY)")
 
             MeetingFloat.heightFraction = 7
             NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
             try? await Task.sleep(nanoseconds: 300_000_000)
             f = float.panelFrame
-            check("7 layar berubah → tetap di layar MacBook & dalam batas", screen.visibleFrame.contains(f), NSStringFromRect(f))
+            check("6 layar berubah → tetap di layar MacBook & dalam batas", screen.visibleFrame.contains(f), NSStringFromRect(f))
 
-            check("8 gerak 3 pt = klik", !MeetingFloat.isDrag(from: .zero, to: NSPoint(x: 3, y: 2)))
-            check("8 gerak 6 pt = seret", MeetingFloat.isDrag(from: .zero, to: NSPoint(x: 6, y: 0)))
-            check("9 selalu di atas + semua Spaces + layar penuh",
+            check("7 gerak 3 pt = klik", !MeetingFloat.isDrag(from: .zero, to: NSPoint(x: 3, y: 2)))
+            check("7 gerak 6 pt = seret", MeetingFloat.isDrag(from: .zero, to: NSPoint(x: 6, y: 0)))
+            check("8 selalu di atas + semua Spaces + layar penuh",
                   float.level.rawValue >= NSWindow.Level.floating.rawValue && float.behavior.contains(.canJoinAllSpaces) && float.behavior.contains(.fullScreenAuxiliary))
 
             lines.insert(failed == 0 ? "OK semua lolos" : "GAGAL \(failed)", at: 0)
