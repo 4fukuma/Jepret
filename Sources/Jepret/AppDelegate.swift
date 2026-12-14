@@ -146,6 +146,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                                          : "Mic tidak dibuka aplikasi lain", action: nil, keyEquivalent: "")
         status.isEnabled = false
         micMenu.addItem(status)
+        let discordStatus = NSMenuItem(title: micGuard.discordLine, action: nil, keyEquivalent: "")
+        discordStatus.isEnabled = false
+        micMenu.addItem(discordStatus)
         let device = NSMenuItem(title: "Perangkat: \(micGuard.deviceName)", action: nil, keyEquivalent: "")
         device.isEnabled = false
         micMenu.addItem(device)

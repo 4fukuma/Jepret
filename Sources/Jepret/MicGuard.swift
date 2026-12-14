@@ -51,6 +51,46 @@ enum MicGuardSettings {
     }
 }
 
+/// Status mic Discord dari Touchbar Claude (yang punya izin Aksesibilitas untuk membaca tombol Mute Discord).
+/// Diterima lewat DistributedNotification `com.touchbarclaude.discordMic`, cadangan file JSON. Basi > 15 dtk.
+struct DiscordMicStatus: Equatable {
+    enum State: String { case micOn, muted, notInVoice, unknown }
+    let state: State
+    let time: Date
+
+    static let notification = Notification.Name("com.touchbarclaude.discordMic")
+    static let staleAfter: TimeInterval = 15
+    static var file: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("TouchbarClaude/discord-mic.json")
+    }
+
+    init(state: State, time: Date) { self.state = state; self.time = time }
+
+    init?(_ info: [AnyHashable: Any]?) {
+        guard let raw = info?["state"] as? String, let state = State(rawValue: raw),
+              let t = (info?["time"] as? Double) ?? (info?["time"] as? NSNumber)?.doubleValue else { return nil }
+        self.init(state: state, time: Date(timeIntervalSince1970: t))
+    }
+
+    static func read(from url: URL) -> DiscordMicStatus? {
+        guard let data = try? Data(contentsOf: url),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        return DiscordMicStatus(json)
+    }
+
+    var fresh: Bool { Date().timeIntervalSince(time) <= Self.staleAfter && state != .unknown }
+
+    var label: String {
+        switch state {
+        case .micOn: return "MIC ON"
+        case .muted: return "MUTE"
+        case .notInVoice: return "tidak di voice"
+        case .unknown: return "status tidak terbaca"
+        }
+    }
+}
+
 @MainActor
 final class MicGuard {
     /// Nama aplikasi yang sedang memakai mic (selain Jepret). Kosong = tidak ada.
@@ -87,6 +127,28 @@ final class MicGuard {
     private var hideWork: DispatchWorkItem?
     private var screenObserver: NSObjectProtocol?
 
+    // Status Discord dari Touchbar Claude.
+    private(set) var discord: DiscordMicStatus?
+    private var discordObserver: NSObjectProtocol?
+    private var staleWork: DispatchWorkItem?
+    /// Mode uji: nama siaran & file sendiri supaya tidak tercampur status asli.
+    var discordNotification = DiscordMicStatus.notification
+    var discordFile = DiscordMicStatus.file
+    /// Mode uji: bundle yang diabaikan (mis. Jepret terpasang yang sedang mengukur level).
+    var ignoredBundles: Set<String> = []
+    /// Discord sedang membuka mic (menurut CoreAudio).
+    private(set) var discordOpen = false
+    /// Pemakai mic yang dinilai dengan logika suara/selalu (bukan Discord yang statusnya segar).
+    private(set) var fallbackOpen = false
+    /// Untuk menu: "Discord: MIC ON (dari Touch Bar)".
+    var discordLine: String {
+        guard let d = discord, Date().timeIntervalSince(d.time) <= DiscordMicStatus.staleAfter else {
+            return "Discord: status Touch Bar tidak ada (pakai deteksi suara)"
+        }
+        return "Discord: \(d.label) (dari Touch Bar)"
+    }
+    private var discordOn: Bool { discord?.fresh == true && discord?.state == .micOn }
+
     // Listener CoreAudio memanggil blok ini di antrean utama.
     private lazy var changed: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
         MainActor.assumeIsolated { self?.refresh() }
@@ -103,6 +165,11 @@ final class MicGuard {
             addListener(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyProcessObjectList, changed)
         }
         bindDefaultInput()
+        discordObserver = DistributedNotificationCenter.default().addObserver(forName: discordNotification, object: nil, queue: .main) { [weak self] note in
+            let status = DiscordMicStatus(note.userInfo)
+            MainActor.assumeIsolated { if let status { self?.discordChanged(status) } }
+        }
+        if let saved = DiscordMicStatus.read(from: discordFile) { discord = saved; scheduleStaleCheck() }
         meter.onLevel = { [weak self] value in
             MainActor.assumeIsolated {
                 guard let self, !self.simulated else { return }
@@ -133,6 +200,9 @@ final class MicGuard {
         device = AudioObjectID(kAudioObjectUnknown)
         if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
         screenObserver = nil
+        if let discordObserver { DistributedNotificationCenter.default().removeObserver(discordObserver) }
+        discordObserver = nil
+        staleWork?.cancel()
         meter.stop()
         hideOverlays(animated: false)
         users = []
@@ -165,6 +235,7 @@ final class MicGuard {
         guard running else { return }
         var names: [String] = []
         var pids: Set<pid_t> = []
+        var discordUse = false, otherUse = false
         if #available(macOS 14.4, *) {
             let processes = Self.processObjects()
             // Pasang listener "mulai/berhenti pakai mic" di tiap proses yang baru muncul.
@@ -179,24 +250,31 @@ final class MicGuard {
             for p in processes where Self.flag(p, kAudioProcessPropertyIsRunningInput) {
                 // Jepret sendiri (meeting, meter level) tidak dihitung.
                 guard let pid = Self.pid(of: p), pid != getpid() else { continue }
+                let bundle = Self.bundleID(p)
+                if let bundle, ignoredBundles.contains(bundle) { continue }
                 pids.insert(pid)
-                let name = Self.appName(pid: pid, bundle: Self.bundleID(p))
+                if bundle?.lowercased().hasPrefix("com.hnc.discord") == true { discordUse = true } else { otherUse = true }
+                let name = Self.appName(pid: pid, bundle: bundle)
                 if !names.contains(name) { names.append(name) }
             }
         } else if device != kAudioObjectUnknown, Self.flag(device, kAudioDevicePropertyDeviceIsRunningSomewhere) {
             // macOS < 14.4: tidak bisa membedakan pemakai, jadi meter tidak dinyalakan (meter sendiri akan
             // membuat perangkat terus "running" → cahaya tidak pernah hilang).
             names = ["aplikasi lain"]
+            otherUse = true
         }
         let changedUsers = names != users
         users = names
         userPIDs = pids
-        micOpen = MicGuardSettings.enabled && !names.isEmpty && !(MicGuardSettings.hideWhileSelfRecording && selfRecording())
+        let allowed = MicGuardSettings.enabled && !(MicGuardSettings.hideWhileSelfRecording && selfRecording())
+        discordOpen = discordUse
+        // Discord dengan status segar dari Touch Bar mengikuti status itu persis; selain itu logika suara/selalu.
+        fallbackOpen = allowed && (otherUse || (discordUse && discord?.fresh != true))
+        micOpen = allowed && (!names.isEmpty || discordOn)
         if micOpen {
-            // Meter hidup hanya SETELAH aplikasi lain membuka mic, dan mati begitu mereka berhenti.
-            if #available(macOS 14.4, *) { meter.start() }
-            if mode == .selalu || voiceRecent { if overlays.isEmpty { showOverlays() } }
-            else if !overlays.isEmpty { hideOverlays(animated: true) }
+            // Meter hidup hanya SETELAH aplikasi lain membuka mic (dan perlu: suara/kecerahan), mati begitu mereka berhenti.
+            if #available(macOS 14.4, *), fallbackOpen || discordOn { meter.start() } else { meter.stop(); level = 0 }
+            applyGlow()
         } else {
             meter.stop()
             level = 0
@@ -209,25 +287,66 @@ final class MicGuard {
 
     private var voiceRecent: Bool { lastVoice.map { Date().timeIntervalSince($0) < voiceHold } ?? false }
 
+    /// Cahaya yang seharusnya: Discord MIC ON (dari Touch Bar) → nyala walau diam; MUTE/tidak di voice → tidak
+    /// dihitung; pemakai lain (atau Discord tanpa status) → selalu / hanya saat ada suara sesuai mode.
+    var glowWanted: Bool {
+        guard micOpen else { return false }
+        return discordOn || (fallbackOpen && (mode == .selalu || voiceRecent))
+    }
+
+    private func applyGlow() {
+        if glowWanted {
+            if overlays.isEmpty { showOverlays(); onChange() }
+            // Menyala hanya karena suara barusan → cek lagi tepat saat jedanya habis.
+            if !discordOn, mode == .suara, let last = lastVoice {
+                hideWork?.cancel()
+                let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.applyGlow() } }
+                hideWork = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + max(0.05, voiceHold - Date().timeIntervalSince(last) + 0.05), execute: work)
+            }
+        } else if !overlays.isEmpty {
+            hideOverlays(animated: true)
+            onChange()
+        }
+    }
+
+    private func discordChanged(_ status: DiscordMicStatus) {
+        let changed = status.state != discord?.state || discord?.fresh != true
+        discord = status
+        scheduleStaleCheck()
+        if changed { refresh(); onChange() }
+    }
+
+    /// Tidak ada detak baru dari Touch Bar selama 15 dtk → coba file cadangan, lalu kembali ke logika suara.
+    private func scheduleStaleCheck() {
+        staleWork?.cancel()
+        guard let d = discord else { return }
+        let wait = max(0.2, DiscordMicStatus.staleAfter - Date().timeIntervalSince(d.time) + 0.1)
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if let saved = DiscordMicStatus.read(from: self.discordFile), saved.time > (self.discord?.time ?? .distantPast) {
+                    self.discord = saved
+                    self.scheduleStaleCheck()
+                }
+                self.refresh()
+                self.onChange()
+            }
+        }
+        staleWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: work)
+    }
+
+    /// Untuk uji: anggap siaran Touch Bar ini baru diterima.
+    func receiveDiscord(_ status: DiscordMicStatus) { discordChanged(status) }
+
     private func levelChanged(_ value: Float) {
         level = value
         overlays.forEach { $0.setLevel(value) }
         guard micOpen, value >= Self.voiceThreshold else { return }
         lastVoice = Date()
-        guard mode == .suara else { return }
-        if overlays.isEmpty { showOverlays() }
-        // Hilang lagi kalau sepi selama `voiceHold` detik.
-        hideWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            MainActor.assumeIsolated {
-                guard let self, self.mode == .suara, !self.voiceRecent, !self.overlays.isEmpty else { return }
-                self.hideOverlays(animated: true)
-                self.onChange()
-            }
-        }
-        hideWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + voiceHold + 0.05, execute: work)
-        onChange()
+        // Menyala (kalau logika suara berlaku) dan otomatis mati lagi setelah `voiceHold` detik sepi.
+        applyGlow()
     }
 
     /// Untuk uji: anggap ada suara masuk setinggi `value` (0…1).

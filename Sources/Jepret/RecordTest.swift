@@ -425,3 +425,100 @@ enum MicGuardTest {
         }
     }
 }
+
+/// `--mic-discord-test <folder>`: Penjaga Mic mengikuti status Discord dari Touchbar Claude.
+/// Status disimulasikan lewat siaran uji (nama & file sendiri), mute Discord asli tidak disentuh.
+enum MicDiscordTest {
+    @MainActor
+    static func run(folder: URL) {
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        Task { @MainActor in
+            var lines: [String] = []
+            var failed = 0
+            func check(_ name: String, _ ok: Bool, _ detail: String = "") {
+                if !ok { failed += 1 }
+                lines.append("\(ok ? "OK  " : "GAGAL") \(name)\(detail.isEmpty ? "" : " — " + detail)")
+            }
+            func wait(_ limit: Double, _ done: () -> Bool) async {
+                let t0 = Date()
+                while !done(), Date().timeIntervalSince(t0) < limit { try? await Task.sleep(nanoseconds: 50_000_000) }
+            }
+            let testName = Notification.Name("com.touchbarclaude.discordMic.jepret-test")
+            let testFile = folder.appendingPathComponent("discord-mic.json")
+            func post(_ state: DiscordMicStatus.State, age: TimeInterval = 0) {
+                DistributedNotificationCenter.default().postNotificationName(testName, object: nil,
+                    userInfo: ["state": state.rawValue, "time": Date().timeIntervalSince1970 - age], deliverImmediately: true)
+            }
+
+            // 1. Siaran asli dari Touchbar Claude sampai ke Jepret (hanya dibaca).
+            let live = MicGuard()
+            live.discordFile = folder.appendingPathComponent("tidak-ada.json")
+            live.start()
+            await wait(7) { live.discord != nil }
+            check("1 siaran asli Touchbar Claude diterima", live.discord?.fresh == true, live.discordLine)
+            live.stop()
+
+            // 2. Simulasi.
+            let g = MicGuard()
+            g.discordNotification = testName
+            g.discordFile = testFile
+            g.modeOverride = .suara
+            g.voiceHold = 2
+            g.ignoredBundles = [Bundle.main.bundleIdentifier ?? "local.calvinananda.jepret"]
+            g.start()
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            lines.append("pemakai mic (CoreAudio): \(g.users.isEmpty ? "-" : g.users.joined(separator: ", ")); Discord buka mic=\(g.discordOpen)")
+
+            post(.micOn)
+            await wait(2) { g.isShowing }
+            check("2 MIC ON → cahaya menyala walau diam", g.isShowing && g.level < MicGuard.voiceThreshold, g.discordLine)
+            post(.muted)
+            await wait(2) { !g.isShowing }
+            check("3 MUTE → cahaya mati", !g.isShowing, g.discordLine)
+            g.simulateLevel(0.9)
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            check("3 MUTE + ada suara → tetap mati", !g.isShowing || g.fallbackOpen,
+                  g.fallbackOpen ? "aplikasi lain juga memakai mic (dinilai terpisah)" : "")
+            post(.notInVoice)
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            check("4 tidak di voice → cahaya mati", !g.isShowing || g.fallbackOpen)
+            post(.micOn)
+            await wait(2) { g.isShowing }
+            check("5 MUTE → MIC ON lagi → menyala", g.isShowing)
+
+            // 6. Data basi (Touchbar mati): kembali ke logika suara.
+            post(.micOn, age: 20)
+            await wait(2) { !g.isShowing }
+            g.simulateLevel(0.05)
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            if g.discordOpen {
+                check("6 status basi + sepi → mati (logika suara)", !g.isShowing, g.discordLine)
+                g.simulateLevel(0.9)
+                await wait(1) { g.isShowing }
+                check("6 status basi + ada suara → menyala", g.isShowing)
+                g.simulateLevel(0.05)
+                await wait(4) { !g.isShowing }
+            } else {
+                check("6 status basi → MIC ON lama tidak dipakai", !g.isShowing, "Discord sedang tidak membuka mic, uji suara dilewati")
+            }
+
+            // 7. Cadangan file (tanpa notifikasi).
+            let json = ["state": "micOn", "time": Date().timeIntervalSince1970] as [String: Any]
+            try? JSONSerialization.data(withJSONObject: json).write(to: testFile)
+            let h = MicGuard()
+            h.discordNotification = Notification.Name("com.touchbarclaude.discordMic.kosong")
+            h.discordFile = testFile
+            h.modeOverride = .suara
+            h.ignoredBundles = g.ignoredBundles
+            h.start()
+            await wait(2) { h.isShowing }
+            check("7 cadangan file MIC ON terbaca → menyala", h.isShowing, h.discordLine)
+            h.stop()
+            g.stop()
+
+            lines.insert(failed == 0 ? "OK semua lolos" : "GAGAL \(failed)", at: 0)
+            try? lines.joined(separator: "\n").write(to: folder.appendingPathComponent("tes-discord.txt"), atomically: true, encoding: .utf8)
+            exit(failed == 0 ? 0 : 1)
+        }
+    }
+}
