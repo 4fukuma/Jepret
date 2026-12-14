@@ -10,8 +10,10 @@ import Security
 enum Meeting {
     /// Panjang pre-record, 0 = mati. 10 menit ±40 MB per track di memori.
     nonisolated(unsafe) static var prerollSeconds = UserDefaults.standard.object(forKey: "meetingPrerollSeconds") as? Double ?? 600 {
-        didSet { UserDefaults.standard.set(prerollSeconds, forKey: "meetingPrerollSeconds") }
+        didSet { if persistPreroll { UserDefaults.standard.set(prerollSeconds, forKey: "meetingPrerollSeconds") } }
     }
+    /// Mode uji mengganti durasi pre-record tanpa menyimpan ke pengaturan pemakai.
+    nonisolated(unsafe) static var persistPreroll = true
     static let sampleRate: Double = 16_000   // format yang dipakai Whisper
 
     static var baseFolder: URL {
@@ -62,6 +64,11 @@ enum MeetingError: LocalizedError {
 final class MeetingRecorder {
     private var stream: SCStream?
     private var sink: MeetingSink?
+    /// Rekam layar ikut meeting (jalur Recorder yang sama dengan ⌘⇧9).
+    private var screen: Recorder?
+    private var keyframes: KeyframeCollector?
+    private(set) var screenError: Error?
+    var screenRecording: Bool { screen?.isRecording == true }
     private(set) var startedAt: Date?
     private(set) var folder: URL?
     private(set) var micEnabled = false
@@ -92,7 +99,9 @@ final class MeetingRecorder {
     }
 
     /// Mulai merekam. Kalau sedang siaga, suara di memori jadi awal file.
-    func start(folder: URL? = nil, useMic: Bool = true) async throws {
+    /// `recordScreen`: ikut rekam tampilan utama ke layar.mp4 + gambar kunci. Gagal rekam layar tidak
+    /// menggagalkan rekaman suara (errornya di `screenError`).
+    func start(folder: URL? = nil, useMic: Bool = true, recordScreen: Bool = false, screenExcludesSelf: Bool = true) async throws {
         guard !isRecording else { return }
         if stream == nil { try await openStream(useMic: useMic) }
         guard let sink else { return }
@@ -102,6 +111,26 @@ final class MeetingRecorder {
         isRecording = true
         standbySince = nil
         startedAt = Date().addingTimeInterval(-buffered)
+        screenError = nil
+        if recordScreen {
+            do { try await startScreen(folder: dir, excludeSelf: screenExcludesSelf) } catch {
+                screenError = error
+                NSLog("Jepret: rekam layar meeting gagal, lanjut suara saja: %@", error.localizedDescription)
+            }
+        }
+    }
+
+    /// Tampilan utama (yang ada menu bar) penuh, Hemat HEVC 30fps, tanpa suara (suara sudah di track meeting).
+    private func startScreen(folder: URL, excludeSelf: Bool) async throws {
+        guard let display = NSScreen.screens.first else { throw CaptureError.noDisplays }
+        let collector = KeyframeCollector(folder: folder)
+        let recorder = Recorder()
+        try await recorder.start(screen: display, rect: NSRect(origin: .zero, size: display.frame.size),
+                                 quality: .hemat, audio: .none, outputURL: folder.appendingPathComponent(Meeting.screenFile),
+                                 showBorder: false, excludeSelf: excludeSelf, fps: 30, frameTap: collector.tap)
+        collector.start()
+        screen = recorder
+        keyframes = collector
     }
 
     private func openStream(useMic: Bool) async throws {
@@ -152,6 +181,19 @@ final class MeetingRecorder {
         guard isRecording, let stream, let sink else { return nil }
         try? await stream.stopCapture()
         await sink.finish()
+        if let screen, let keyframes, let folder {
+            let video = await screen.stop()
+            let frames = await keyframes.finish()
+            let first = screen.firstFrameTime, zero = sink.audioZero
+            let lead = first.isValid && zero.isValid ? max(0, CMTimeGetSeconds(CMTimeSubtract(first, zero))) : 0
+            if video != nil {
+                do { try ScreenInfo(audioLead: (lead * 100).rounded() / 100, frames: frames).write(folder: folder) } catch {
+                    NSLog("Jepret: gagal tulis layar/info.json: %@", error.localizedDescription)
+                }
+            }
+        }
+        screen = nil
+        keyframes = nil
         self.stream = nil
         self.sink = nil
         startedAt = nil
@@ -164,6 +206,8 @@ final class MeetingSink: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
     let queue = DispatchQueue(label: "jepret.meeting")
     private let others: AudioTrackWriter
     private let mine: AudioTrackWriter?
+    /// Waktu (jam host) yang sama dengan detik 0 di file suara.
+    private(set) var audioZero = CMTime.invalid
 
     init(start: CMTime, mic: Bool) {
         others = AudioTrackWriter(start: start)
@@ -178,6 +222,7 @@ final class MeetingSink: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
                 do {
                     let seconds = try others.open(url: folder.appendingPathComponent(Meeting.othersFile))
                     _ = try mine?.open(url: folder.appendingPathComponent(Meeting.mineFile))
+                    audioZero = others.fileZero
                     done.resume(returning: seconds)
                 } catch {
                     done.resume(throwing: error)
@@ -229,6 +274,8 @@ final class AudioTrackWriter {
     private var finished = false
     /// Suara terakhir di memori, untuk pre-record dan Bantu jawab (file M4A tidak bisa dibaca selama ditulis).
     private(set) var recent: [Float] = []
+    /// Waktu (jam host) untuk sampel pertama di file. Terisi saat `open`.
+    private(set) var fileZero = CMTime.invalid
 
     init(start: CMTime) {
         self.start = start
@@ -253,6 +300,8 @@ final class AudioTrackWriter {
             try output.write(from: buffer)
         }
         file = output
+        let zero = Double(written - AVAudioFramePosition(saved.count)) / Meeting.sampleRate
+        fileZero = CMTimeAdd(start, CMTime(seconds: zero, preferredTimescale: 48_000))
         return Double(saved.count) / Meeting.sampleRate
     }
 
@@ -356,18 +405,32 @@ enum MeetingProcessor {
         lines = dedupeEcho(lines)
         guard !lines.isEmpty else { throw MeetingError.noSpeech }
 
-        let transcript = lines.map { "[\(clock($0.start))] \($0.speaker): \($0.text)" }.joined(separator: "\n")
+        // Ada rekaman layar → stempel waktu = detik di layar.mp4 (suara pre-record sebelum layar jadi negatif).
+        let screen = ScreenInfo.load(folder: folder)
+        let lead = screen?.audioLead ?? 0
+        let stamp = { (line: TranscriptLine) in signedClock(line.start - lead) }
+        let transcript = lines.map { "[\(stamp($0))] \($0.speaker): \($0.text)" }.joined(separator: "\n")
         let transcriptURL = folder.appendingPathComponent("transkrip.md")
-        try ("# Transkrip — \(folder.lastPathComponent)\n\n" + lines.map {
-            "**[\(clock($0.start))] \($0.speaker):** \($0.text)  "
+        let note = screen == nil ? "" : "_Stempel waktu = detik di \(Meeting.screenFile)\(lead > 0.5 ? "; waktu negatif = pre-record sebelum layar mulai direkam" : "")._\n\n"
+        try ("# Transkrip — \(folder.lastPathComponent)\n\n" + note + lines.map {
+            "**[\(stamp($0))] \($0.speaker):** \($0.text)  "
         }.joined(separator: "\n") + "\n").write(to: transcriptURL, atomically: true, encoding: .utf8)
 
         guard summarize else { return transcriptURL }
+        var shots: [Summarizer.Shot] = []
+        if let screen, !screen.frames.isEmpty {
+            progress("Memilih gambar layar…")
+            let dir = folder.appendingPathComponent(Meeting.framesDir)
+            shots = screen.pick(folder: folder, limit: Summarizer.maxShots).compactMap { f in
+                (try? Data(contentsOf: dir.appendingPathComponent(f.file))).map { Summarizer.Shot(time: signedClock(f.seconds), jpeg: $0) }
+            }
+        }
         progress("Merangkum…")
         let duration = lines.last.map { clock($0.start) } ?? "-"
-        let summary = try await Summarizer.summarize(transcript: transcript, title: folder.lastPathComponent, duration: duration)
+        let summary = try await Summarizer.summarize(transcript: transcript, title: folder.lastPathComponent, duration: duration, shots: shots)
         let summaryURL = folder.appendingPathComponent("rangkuman.md")
-        try ("# Rangkuman — \(folder.lastPathComponent)\n\n_Durasi ±\(duration) · transkrip lengkap: transkrip.md · audio: \(tracks.map(\.0).joined(separator: ", "))_\n\n"
+        let screenMeta = screen.map { " · layar: \(Meeting.screenFile) (\($0.frames.count) gambar kunci, \(shots.count) dikirim ke Claude)" } ?? ""
+        try ("# Rangkuman — \(folder.lastPathComponent)\n\n_Durasi ±\(duration) · transkrip lengkap: transkrip.md · audio: \(tracks.map(\.0).joined(separator: ", "))\(screenMeta)_\n\n"
              + summary + "\n").write(to: summaryURL, atomically: true, encoding: .utf8)
         return (try? MeetingPage.write(folder: folder)) ?? summaryURL
     }
@@ -431,6 +494,11 @@ enum MeetingProcessor {
         }
     }
 
+    /// Seperti `clock`, tapi waktu negatif ditulis "-01:23".
+    static func signedClock(_ s: Double) -> String {
+        s < 0 ? "-" + clock(-s) : clock(s)
+    }
+
     static func clock(_ s: Double) -> String {
         let t = Int(s)
         return t >= 3600 ? String(format: "%d:%02d:%02d", t / 3600, t / 60 % 60, t % 60) : String(format: "%02d:%02d", t / 60, t % 60)
@@ -484,7 +552,26 @@ enum Summarizer {
     Langsung mulai dari "## Ringkasan", tanpa kalimat pembuka.
     """
 
-    static func summarize(transcript: String, title: String, duration: String) async throws -> String {
+    /// Tambahan prompt kalau ada gambar kunci dari rekaman layar.
+    static let screenSystem = """
+
+    Kamu juga menerima gambar kunci dari rekaman layar meeting (tampilan layar "Saya": slide, dokumen, dashboard, layar yang dibagikan peserta).
+    Tiap gambar diberi stempel [menit:detik] yang sama dengan stempel di transkrip, jadi kamu bisa mencocokkan apa yang terlihat dengan apa yang sedang dibicarakan.
+    Pakai isi layar untuk melengkapi bagian lain (angka, nama, tabel yang terlihat tapi tidak diucapkan). Jangan mengarang isi yang tidak terbaca.
+    Tambahkan bagian ini tepat setelah "## Poin Penting":
+    ## Yang Terlihat di Layar
+    3–8 bullet momen penting di layar, urut waktu, format persis: `- [mm:ss] **Judul singkat:** apa yang terlihat dan kenapa penting.` Pakai stempel dari gambar yang relevan. Lewati layar yang tidak berhubungan dengan meeting (desktop kosong, aplikasi lain).
+    """
+
+    struct Shot {
+        let time: String
+        let jpeg: Data
+    }
+
+    /// Batas gambar per meeting (±1.400 token per gambar 1280px).
+    static let maxShots = 40
+
+    static func summarize(transcript: String, title: String, duration: String, shots: [Shot] = []) async throws -> String {
         guard let key = KeyStore.anthropicKey else { throw MeetingError.noAPIKey }
         var req = URLRequest(url: URL(string: "https://api.anthropic.com/v1/messages")!)
         req.httpMethod = "POST"
@@ -499,10 +586,10 @@ enum Summarizer {
             "max_tokens": 16_000,
             "output_config": ["effort": "medium"],
             "fallbacks": "default",
-            "system": system,
+            "system": shots.isEmpty ? system : system + screenSystem,
             "messages": [[
                 "role": "user",
-                "content": "Meeting: \(title) (durasi ±\(duration))\n\n<transkrip>\n\(transcript)\n</transkrip>",
+                "content": userContent(transcript: transcript, title: title, duration: duration, shots: shots),
             ]],
         ]
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
@@ -513,6 +600,10 @@ enum Summarizer {
         guard status == 200 else {
             let msg = (json["error"] as? [String: Any])?["message"] as? String ?? String(data: data, encoding: .utf8) ?? "-"
             throw MeetingError.api("HTTP \(status): \(msg)")
+        }
+        if let usage = json["usage"] as? [String: Any] {
+            NSLog("Jepret: rangkuman %d gambar, token masuk=%@ keluar=%@", shots.count,
+                  "\(usage["input_tokens"] ?? "-")", "\(usage["output_tokens"] ?? "-")")
         }
         if json["stop_reason"] as? String == "refusal" {
             let category = (json["stop_details"] as? [String: Any])?["category"] as? String ?? "tanpa kategori"
@@ -525,6 +616,19 @@ enum Summarizer {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { throw MeetingError.api("jawaban kosong (stop_reason=\(json["stop_reason"] ?? "-"))") }
         return text
+    }
+
+    /// Tanpa gambar: satu teks seperti sebelumnya. Dengan gambar: tiap gambar didahului stempelnya, lalu transkrip.
+    private static func userContent(transcript: String, title: String, duration: String, shots: [Shot]) -> Any {
+        let text = "Meeting: \(title) (durasi ±\(duration))\n\n<transkrip>\n\(transcript)\n</transkrip>"
+        guard !shots.isEmpty else { return text }
+        var blocks: [[String: Any]] = [["type": "text", "text": "Gambar kunci rekaman layar (\(shots.count) gambar, urut waktu):"]]
+        for shot in shots {
+            blocks.append(["type": "text", "text": "[\(shot.time)]"])
+            blocks.append(["type": "image", "source": ["type": "base64", "media_type": "image/jpeg", "data": shot.jpeg.base64EncodedString()]])
+        }
+        blocks.append(["type": "text", "text": text])
+        return blocks
     }
 }
 

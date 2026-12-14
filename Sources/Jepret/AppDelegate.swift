@@ -15,6 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var meetingBusy = false
     private let meetingFloat = MeetingFloat()
     private var floatItem: NSMenuItem!
+    private var screenItem: NSMenuItem!
     private let helpPanel = HelpPanel()
     private var helpHotKey: HotKey?
     private var helpBusy = false
@@ -42,6 +43,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         meet.keyEquivalentModifierMask = [.command, .shift]
         meet.target = self
         menu.addItem(meet)
+        screenItem = NSMenuItem(title: "Rekam layar juga", action: #selector(toggleMeetingScreen), keyEquivalent: "")
+        screenItem.target = self
+        screenItem.toolTip = "Saat rekam meeting, tampilan utama ikut direkam ke layar.mp4 + gambar kunci untuk rangkuman Claude"
+        menu.addItem(screenItem)
         for (title, sel) in [("Proses ulang meeting…", #selector(reprocessMeeting)),
                              ("Buka folder meeting", #selector(openMeetings)),
                              ("Atur API key Anthropic…", #selector(setAPIKey))] {
@@ -108,7 +113,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func menuWillOpen(_ menu: NSMenu) {
         loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
         floatItem.state = MeetingFloat.enabled ? .on : .off
+        screenItem.state = Meeting.recordScreen ? .on : .off
     }
+
+    @objc private func toggleMeetingScreen() { Meeting.recordScreen.toggle() }
 
     @objc private func takeShot() {
         // Beri waktu menu menutup supaya tidak ikut terekam.
@@ -187,8 +195,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard !capture.recorder.isRecording, !meetingBusy else { return }
         Task { @MainActor in
             do {
-                try await meeting.start()
-                showRecording(symbol: "mic.circle.fill", tip: "Merekam meeting — klik untuk berhenti & rangkum (⌘⇧0)",
+                try await meeting.start(recordScreen: Meeting.recordScreen)
+                let what = meeting.screenRecording ? "meeting + layar" : "meeting"
+                showRecording(symbol: "mic.circle.fill", tip: "Merekam \(what) — klik untuk berhenti & rangkum (⌘⇧0)",
                               stop: #selector(stopMeeting)) { [weak self] in self?.meeting.startedAt }
                 meetingFloat.set(.recording(meeting.startedAt ?? Date()))
                 // ⌘⇧8 hanya terdaftar selama merekam supaya tidak mengganggu aplikasi lain.

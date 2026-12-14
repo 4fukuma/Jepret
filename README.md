@@ -36,7 +36,16 @@ Catatan: `build.sh` menandatangani dengan sertifikat lokal "Jepret Local Signing
 2. Ikon menu bar jadi mic merah + timer. Selesai meeting → klik ikon (atau ⌘⇧0 lagi).
 3. Jepret mentranskrip (Whisper lokal, Bahasa Indonesia) lalu merangkum dengan Claude → `rangkuman.md` terbuka otomatis.
 
-Hasil di `~/Documents/Jepret Meeting/Meeting <tanggal>/`: `rangkuman.md`, `transkrip.md`, `suara-peserta.m4a`, `suara-saya.m4a` (±16 MB/jam per track).
+Hasil di `~/Documents/Jepret Meeting/Meeting <tanggal>/`: `rangkuman.md`, `transkrip.md`, `suara-peserta.m4a`, `suara-saya.m4a` (±16 MB/jam per track), dan kalau **Rekam layar juga** nyala: `layar.mp4` + folder `layar/`.
+
+### Rekam layar juga (bawaan nyala)
+Saat rekam meeting, tampilan utama (layar yang ada menu bar) ikut direkam penuh ke `layar.mp4` (Hemat, HEVC, 30fps, ukuran tampilan, tanpa suara; suara tetap di 2 track m4a). Jendela Jepret (tombol melayang, Bantu jawab) tidak ikut terekam. Matikan/nyalakan lewat menu → **Rekam layar juga**, atau panah di tombol melayang; pilihan diingat.
+- **Gambar kunci** di `layar/` (JPG 1280px, ±40–200 KB): diambil saat mulai, tiap 30 detik selama layar bergerak, dan saat layar berubah besar (>6% piksel berubah warna) lalu diam lagi (≥2 detik sejak gambar sebelumnya). Nama file = detik di `layar.mp4` (`00-12-34.jpg`). Daftar + alasannya di `layar/info.json`.
+- **Rangkuman**: Claude menerima transkrip + maks. 40 gambar kunci yang paling berbeda (dipilih otomatis), lalu menambah bagian **Yang Terlihat di Layar** (momen penting + menitnya) dan memakai angka/teks di layar untuk bagian lain. ±1.400 token per gambar.
+- **Stempel waktu** di `transkrip.md` dan rangkuman = detik di `layar.mp4`. Suara pre-record sebelum layar mulai direkam ditulis negatif (`[-01:20]`).
+- `rangkuman.html` menampilkan gambar kunci per momen; klik gambar untuk memutar `layar.mp4` dari menit itu.
+- Ukuran `layar.mp4` (layar 1680×1050, terukur): layar diam/sesekali berubah ±1,6–2,8 MB/menit, slide ganti tiap 3 detik ±5 MB/menit, teks bergulir terus (terburuk) ±9,7 MB/menit.
+- Uji tanpa memutar suara: `open -n -W /Applications/Jepret.app --args --meeting-screen-test <folder> 10 slide 3` (slide ganti tiap 3 detik, 3 detik pre-record; `gerak` = teks bergulir) → ringkasan di `<folder>/tes-layar.txt`.
 
 Kebutuhan sekali pasang:
 - `brew install whisper-cpp`

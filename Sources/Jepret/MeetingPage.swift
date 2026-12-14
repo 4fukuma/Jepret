@@ -17,11 +17,14 @@ enum MeetingPage {
     static func write(folder: URL) throws -> URL {
         let markdown = try String(contentsOf: folder.appendingPathComponent("rangkuman.md"), encoding: .utf8)
         let url = folder.appendingPathComponent("rangkuman.html")
-        try render(markdown, folderName: folder.lastPathComponent).write(to: url, atomically: true, encoding: .utf8)
+        try render(markdown, folderName: folder.lastPathComponent, screen: ScreenInfo.load(folder: folder))
+            .write(to: url, atomically: true, encoding: .utf8)
         return url
     }
 
-    static func render(_ markdown: String, folderName: String) -> String {
+    static let screenTitle = "Yang Terlihat di Layar"
+
+    static func render(_ markdown: String, folderName: String, screen: ScreenInfo? = nil) -> String {
         var sections: [Section] = []
         var meta = ""
         for line in markdown.components(separatedBy: "\n") {
@@ -37,7 +40,11 @@ enum MeetingPage {
         let title = heading(folderName)
         let stats = sections.first { $0.title == "Angka Kunci" }
         // Yang perlu ditindaklanjuti tampil lebih dulu daripada detail pembahasan.
-        let order = ["Ringkasan", "Keputusan", "Yang Harus Dikerjakan", "Poin Penting", "Pertanyaan Terbuka"]
+        let order = ["Ringkasan", "Keputusan", "Yang Harus Dikerjakan", "Poin Penting", screenTitle, "Pertanyaan Terbuka"]
+        // Rangkuman lama / tanpa bagian layar tapi ada rekaman layar: tetap tampilkan galeri gambar kunci.
+        if let screen, !screen.frames.isEmpty, !sections.contains(where: { $0.title == screenTitle }) {
+            sections.append(Section(title: screenTitle))
+        }
         let shown = sections.filter { $0.title != "Angka Kunci" }.enumerated().sorted {
             (order.firstIndex(of: $0.element.title) ?? order.count, $0.offset)
                 < (order.firstIndex(of: $1.element.title) ?? order.count, $1.offset)
@@ -50,6 +57,7 @@ enum MeetingPage {
             case "Keputusan": content = plainList(section.lines, cls: "decisions")
             case "Yang Harus Dikerjakan": content = tasksHTML(section.lines)
             case "Pertanyaan Terbuka": content = plainList(section.lines, cls: "questions")
+            case screenTitle: content = screenHTML(section.lines, screen: screen)
             default: content = pointsHTML(section.lines)
             }
             return "<section id=\"\(section.id)\">\n<h2>\(escape(section.title))</h2>\n\(content)\n</section>"
@@ -170,6 +178,39 @@ enum MeetingPage {
         """
     }
 
+    /// Momen layar: gambar kunci terdekat dengan menitnya + tautan ke detik itu di layar.mp4.
+    private static func screenHTML(_ lines: [String], screen: ScreenInfo?) -> String {
+        guard let screen, !screen.frames.isEmpty else { return pointsHTML(lines) }
+        func card(_ frame: ScreenFrame, time: String, text: String) -> String {
+            let at = max(0, Int(frame.seconds))
+            return "<figure class=\"shot\"><a href=\"\(Meeting.screenFile)#t=\(at)\" title=\"Putar layar.mp4 dari \(escape(time))\">"
+                + "<img src=\"\(Meeting.framesDir)/\(escape(frame.file))\" alt=\"Layar di menit \(escape(time))\" loading=\"lazy\"></a>"
+                + "<figcaption><time>\(escape(time))</time>\(text.isEmpty ? "" : " " + inline(text))</figcaption></figure>"
+        }
+        var cards: [String] = []
+        for bullet in bullets(lines) {
+            guard let m = bullet.text.firstMatch(of: #/\[?(-?\d{1,2}:\d{2}(?::\d{2})?)\]?/#) else { continue }
+            let parts = m.1.split(separator: ":").compactMap { Double($0.replacingOccurrences(of: "-", with: "")) }
+            let seconds = parts.reduce(0) { $0 * 60 + $1 }
+            guard let frame = screen.frames.min(by: { abs($0.seconds - seconds) < abs($1.seconds - seconds) }) else { continue }
+            let text = bullet.text.replacingCharacters(in: m.range, with: "").trimmingCharacters(in: CharacterSet(charactersIn: " —-:"))
+            cards.append(card(frame, time: String(m.1), text: text))
+        }
+        if cards.isEmpty {
+            // Tanpa momen dari Claude: maksimal 8 gambar yang tersebar rata.
+            let n = min(8, screen.frames.count)
+            let step = Double(screen.frames.count - 1) / Double(max(1, n - 1))
+            cards = (0..<n).map { screen.frames[Int((Double($0) * step).rounded())] }
+                .map { card($0, time: MeetingProcessor.clock($0.seconds), text: "") }
+        }
+        return """
+        <p class="note"><a href="\(Meeting.screenFile)">Buka rekaman layar (\(Meeting.screenFile))</a> · \(screen.frames.count) gambar kunci di folder \(Meeting.framesDir)/ · klik gambar untuk memutar dari menit itu</p>
+        <div class="shots">
+        \(cards.joined(separator: "\n"))
+        </div>
+        """
+    }
+
     /// "Mas Adam & Mbak Ajeng (belum ditegaskan)" → ["Adam", "Ajeng"].
     private static func people(_ pic: String) -> [String] {
         guard pic.lowercased() != "belum disebut" else { return [] }
@@ -268,6 +309,14 @@ enum MeetingPage {
     .questions li { padding: 11px 14px; background: var(--warn-soft); }
     .questions li:first-child { border-radius: 10px 10px 0 0; }
     .questions li:last-child { border-radius: 0 0 10px 10px; }
+    .shots { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 22px 20px; }
+    .shot { margin: 0; display: grid; gap: 8px; min-width: 0; align-content: start; }
+    .shot a { display: block; border-radius: 8px; overflow: hidden; border: 1px solid var(--line); background: var(--surface); }
+    .shot img { display: block; width: 100%; aspect-ratio: 16 / 10; object-fit: cover; object-position: top; }
+    .shot a:hover img { opacity: .9; }
+    .shot figcaption { font-size: 14.5px; min-width: 0; }
+    .shot time { font: 500 13px var(--mono); color: var(--accent); margin-right: 4px; }
+    .note a { color: var(--accent); font-weight: 600; }
     @media (max-width: 760px) {
       .decisions, .cols { grid-template-columns: 1fr; }
       .tasks label { grid-template-columns: 20px 1fr; }
