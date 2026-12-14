@@ -32,10 +32,11 @@ Catatan: `build.sh` menandatangani dengan sertifikat lokal "Jepret Local Signing
 
 ## Penjaga Mic (bawaan nyala)
 Cahaya tipis oranye di tepi semua layar selama ada aplikasi lain (Discord, Google Meet di browser, Zoom, …) yang membuka mikrofon, supaya tidak lupa mic masih terbuka.
-- **Redup** = mic terbuka tapi sepi. **Lebih terang** = ada suara masuk ke mic. Catatan: Discord yang di-mute tetap membuka mic, jadi cahaya tetap ada (redup); terang berarti mic menangkap suara, bukan berarti Discord mengirimkannya.
+- **Mode bawaan "Hanya saat ada suara"**: cahaya muncul saat aplikasi lain membuka mic **dan** ada suara masuk (±16 dB di atas derau ruangan) dalam 10 detik terakhir; sepi 10 detik → hilang. Alasannya: Discord tetap membuka mic walau di-mute, jadi "mic terbuka" saja bukan tanda mic nyala. Status mute Discord tidak dibaca (butuh izin Aksesibilitas). Akibatnya, kalau Discord di-mute lalu Anda bicara, cahaya tetap muncul sebagai pengingat bahwa Discord masih membuka mic.
+- **Mode "Selalu saat mic terbuka"**: cahaya redup selama mic terbuka, lebih terang saat ada suara.
 - Garis 3 pt (Tipis) atau 5 pt (Sedang) + glow lembut ±12 pt ke dalam, muncul/hilang dengan fade 0,3 dtk. Tembus klik, di semua layar, semua Spaces, dan di atas aplikasi layar penuh. Tidak ikut terlihat saat berbagi layar / rekam layar.
-- Menu → **Penjaga Mic**: nama aplikasi yang memakai mic + perangkat input (ikut berganti kalau AirPods dipasang), Nyala/Mati, Tipis/Sedang, warna Oranye/Merah/Kuning, dan "Sembunyikan saat Jepret sendiri merekam" (bawaan mati).
-- Hemat daya: hanya listener CoreAudio (tanpa polling); jendela cahaya dibuat hanya saat mic aktif. Rekaman Jepret sendiri tidak dihitung.
+- Menu → **Penjaga Mic**: nama aplikasi yang membuka mic + status cahaya + perangkat input (ikut berganti kalau AirPods dipasang), Nyala/Mati, mode (Hanya saat ada suara / Selalu saat mic terbuka), Tipis/Sedang, warna Oranye/Merah/Kuning, dan "Sembunyikan saat Jepret sendiri merekam" (bawaan mati).
+- Hemat daya: hanya listener CoreAudio (tanpa polling); jendela cahaya dibuat hanya saat mic aktif. Pemakaian mic oleh Jepret sendiri (rekam meeting, pengukur level) tidak dihitung; pengukur level hanya hidup setelah aplikasi lain membuka mic dan mati begitu mereka menutupnya.
 - Kecerahan dibaca dari level mic selama cahaya tampil (memakai izin Mikrofon Jepret yang sudah ada). Suaranya langsung dibuang, tidak direkam/disimpan. Karena itu macOS bisa ikut menampilkan Jepret di daftar "mikrofon sedang dipakai".
 - Uji tanpa memutar suara: `open -n -W build/Jepret.app --args --mic-guard-test <folder>` (proses pembantu `--mic-hold` membuka mic sebentar) → `tes-mic.txt` + screenshot layar penuh.
 
