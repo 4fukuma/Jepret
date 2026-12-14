@@ -65,6 +65,7 @@ Pilih 1, 5, atau 10 menit (atau Mati) lewat klik kanan (atau tahan) tab rekam di
 ### Tombol melayang + pengingat
 Tab hitam ramping (28 pt) menempel rata di tepi kanan (atau kiri) layar MacBook, selalu terlihat penuh: ikon mic kecil di atas, teks vertikal **REKAM MEETING**; saat merekam **● 12:34 BERHENTI**. Selalu di atas jendela lain, ikut di semua Spaces dan layar penuh (matikan lewat menu → Tombol meeting melayang).
 - **Klik** = mulai/berhenti. **Klik kanan, Ctrl-klik, atau tahan 0,5 detik** = opsi (Pre-Record, Rekam layar juga). Bantu jawab muncul di samping tab saat merekam.
+- **✕ Batal** (segmen kecil di bawah tab saat merekam, juga di menu klik kanan): minta konfirmasi dulu (**Lanjut merekam** = bawaan/Enter, **Hapus rekaman** merah). Kalau dihapus: rekaman berhenti, tidak ditranskrip/dirangkum, dan folder meeting (suara, `layar.mp4`, gambar kunci) dipindah ke **Trash** (bisa dikembalikan). Uji: `--meeting-cancel-test <folder>` dan `--cancel-dialog-snapshot <out.png>`.
 - **Seret** naik-turun sepanjang tepi; gerakan < 5 pt tetap dihitung klik. Dilepas jauh dari tepi → menempel lagi ke tepi terdekat; di tepi kiri teks dibaca dari bawah ke atas. Sisi + tinggi diingat.
 - Tidak naik ke pita atas layar (±56 pt di bawah menu bar), jadi tidak menutupi tombol merah-kuning-hijau jendela yang dimaksimalkan; tidak turun ke Dock.
 - Monitor eksternal dicabut/dipasang → tetap di layar MacBook dan dijepit ke dalam batas layar. Laptop tertutup → layar utama.

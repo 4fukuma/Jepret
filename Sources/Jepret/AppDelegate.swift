@@ -83,6 +83,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         capture.onRecordingChange = { [weak self] recording in self?.recordingChanged(recording) }
         meetingFloat.onClick = { [weak self] in self?.toggleMeeting() }
         meetingFloat.onHelp = { [weak self] in self?.helpMeeting() }
+        meetingFloat.onCancel = { [weak self] in self?.cancelMeeting() }
         meetingFloat.onMeetingChange = { [weak self] _ in self?.updateStandby() }
         meetingFloat.onPrerollChange = { [weak self] seconds in
             let old = Meeting.prerollSeconds
@@ -223,6 +224,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let folder = await meeting.stop() else { showIdle(); meetingFloat.set(.idle); return }
             showIdle()
             processMeeting(folder)
+            updateStandby()
+        }
+    }
+
+    /// "✕ Batal": konfirmasi dulu; kalau ya, rekaman dihentikan tanpa transkrip/rangkuman dan foldernya ke Trash.
+    private func cancelMeeting() {
+        guard meeting.isRecording else { return }
+        let alert = MeetingCancel.alert()
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertSecondButtonReturn, meeting.isRecording else { return }
+        helpHotKey = nil
+        Task { @MainActor in
+            do {
+                let trashed = try await meeting.discard()
+                NSLog("Jepret: rekaman meeting dibatalkan → %@", trashed?.path ?? "-")
+            } catch {
+                NSLog("Jepret: gagal memindahkan rekaman ke Trash: %@", error.localizedDescription)
+                let a = NSAlert()
+                a.messageText = "Rekaman dihentikan, tapi gagal dipindah ke Trash"
+                a.informativeText = error.localizedDescription + "\n\nFilenya masih di folder meeting."
+                NSApp.activate(ignoringOtherApps: true)
+                a.runModal()
+            }
+            showIdle()
+            meetingFloat.set(.idle)
             updateStandby()
         }
     }
