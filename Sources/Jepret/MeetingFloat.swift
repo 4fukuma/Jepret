@@ -80,6 +80,8 @@ final class MeetingFloat {
 
     var onClick: () -> Void = {}
     var onHelp: () -> Void = {}
+    /// "✕ Batal" (segmen di bawah tab atau menu opsi) saat merekam.
+    var onCancel: () -> Void = {}
     /// Durasi pre-record diganti lewat menu opsi.
     var onPrerollChange: (Double) -> Void = { _ in }
     /// Dipanggil saat meeting mulai/berhenti terdeteksi.
@@ -97,6 +99,8 @@ final class MeetingFloat {
     private let tab = EdgeTab()
     private let helpPanel: NSPanel
     private let helpPill = HelpPill()
+    private let cancelPanel: NSPanel
+    private let cancelTab = EdgeTab()
     private let menuTarget = MenuTarget()
     private var dragging = false
 
@@ -112,6 +116,7 @@ final class MeetingFloat {
     var textRotation: CGFloat { tab.rotation }
     var roundedCorners: CACornerMask { tab.layer?.maskedCorners ?? [] }
     var title: String { tab.text }
+    var cancelFrame: NSRect? { cancelPanel.isVisible ? cancelPanel.frame : nil }
 
     static var enabled: Bool {
         get { UserDefaults.standard.object(forKey: "floatMeeting") as? Bool ?? true }
@@ -170,7 +175,9 @@ final class MeetingFloat {
                         styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         helpPanel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 128, height: 30),
                             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        for p in [panel, helpPanel] {
+        cancelPanel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: Self.width, height: 80),
+                              styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        for p in [panel, helpPanel, cancelPanel] {
             p.level = .floating
             p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
             p.isOpaque = false
@@ -182,6 +189,14 @@ final class MeetingFloat {
         helpPanel.contentView = helpPill
         helpPill.onClick = { [weak self] in self?.onHelp() }
         helpPanel.setContentSize(NSSize(width: helpPill.fittingWidth, height: 30))
+        cancelTab.top = 9
+        cancelTab.gap = 8
+        cancelTab.bottom = 10
+        cancelTab.clickOnly = true
+        cancelTab.show(text: "BATAL", dot: false, symbol: "xmark", alert: nil, tip: "Batalkan rekaman ini (dihapus, tidak dirangkum)")
+        cancelTab.setAccessibilityLabel("Batalkan rekaman")
+        cancelTab.onClick = { [weak self] in self?.onCancel() }
+        cancelPanel.contentView = cancelTab
         panel.contentView = tab
         tab.onClick = { [weak self] in
             guard let self else { return }
@@ -189,7 +204,11 @@ final class MeetingFloat {
             self.onClick()
         }
         tab.onMenu = { [weak self] in self?.showMenu() }
-        tab.onDragBegan = { [weak self] in self?.dragging = true; self?.helpPanel.orderOut(nil) }
+        tab.onDragBegan = { [weak self] in
+            self?.dragging = true
+            self?.helpPanel.orderOut(nil)
+            self?.cancelPanel.orderOut(nil)
+        }
         tab.onDragged = { [weak self] dx, dy in self?.drag(dx: dx, dy: dy) }
         tab.onDragEnded = { [weak self] in self?.endDrag() }
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
@@ -282,11 +301,21 @@ final class MeetingFloat {
     /// Bantu jawab: kapsul kecil di samping dalam tab, sejajar ujung atasnya, hanya saat merekam.
     private func updateHelp() {
         guard case .recording = state, panel.isVisible, !dragging else {
-            panel.removeChildWindow(helpPanel)
-            helpPanel.orderOut(nil)
+            for p in [helpPanel, cancelPanel] {
+                panel.removeChildWindow(p)
+                p.orderOut(nil)
+            }
             return
         }
         let f = targetFrame()
+        // ✕ Batal: segmen kecil gaya tab, 4 pt di bawah tab (di atasnya kalau mentok Dock).
+        cancelTab.side = Self.side
+        let ch = cancelTab.fittingHeight
+        let low = Self.homeScreen().map { Self.area(on: $0).lowerBound } ?? 0
+        let cy = f.minY - 4 - ch >= low ? f.minY - 4 - ch : f.maxY + 4
+        cancelPanel.setFrame(NSRect(x: f.minX, y: cy, width: Self.width, height: ch), display: true)
+        if cancelPanel.parent == nil { panel.addChildWindow(cancelPanel, ordered: .above) }
+        cancelPanel.orderFrontRegardless()
         let w = helpPanel.frame.width
         helpPanel.setFrameOrigin(NSPoint(x: Self.side == .right ? f.minX - w - 6 : f.maxX + 6, y: f.maxY - 30))
         if helpPanel.parent == nil { panel.addChildWindow(helpPanel, ordered: .above) }
@@ -368,7 +397,14 @@ final class MeetingFloat {
         screen.state = Meeting.recordScreen ? .on : .off
         screen.toolTip = "Tampilan utama ikut direkam ke layar.mp4 + gambar kunci untuk rangkuman"
         menu.addItem(screen)
+        if case .recording = state {
+            menu.addItem(.separator())
+            let cancel = NSMenuItem(title: "Batalkan rekaman…", action: #selector(MenuTarget.cancel(_:)), keyEquivalent: "")
+            cancel.target = menuTarget
+            menu.addItem(cancel)
+        }
         menuTarget.onPick = { [weak self] seconds in self?.onPrerollChange(seconds) }
+        menuTarget.onCancel = { [weak self] in self?.onCancel() }
         // Menu muncul di sisi dalam tab (tidak keluar layar).
         let x = Self.side == .right ? -(menu.size.width + 4) : tab.bounds.maxX + 4
         menu.popUp(positioning: nil, at: NSPoint(x: x, y: tab.bounds.maxY), in: tab)
@@ -379,6 +415,8 @@ private final class MenuTarget: NSObject {
     var onPick: (Double) -> Void = { _ in }
     @objc func pick(_ sender: NSMenuItem) { onPick(Double(sender.tag)) }
     @objc func toggleScreen(_ sender: NSMenuItem) { Meeting.recordScreen.toggle() }
+    var onCancel: () -> Void = {}
+    @objc func cancel(_ sender: NSMenuItem) { onCancel() }
 }
 
 /// Tab vertikal: hitam pekat, sudut membulat hanya di sisi dalam, ikon kecil di ujung atas,
@@ -407,8 +445,11 @@ private final class EdgeTab: NSView {
     static let font = NSFont.systemFont(ofSize: 10, weight: .semibold)
     static let kern: CGFloat = 3.2
     static let iconSize: CGFloat = 11
-    static let top: CGFloat = 14
-    static let gap: CGFloat = 12
+    var top: CGFloat = 14
+    var gap: CGFloat = 12
+    var bottom: CGFloat = 18
+    /// Segmen kecil (mis. Batal): hanya klik, tanpa seret & menu.
+    var clickOnly = false
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -439,7 +480,7 @@ private final class EdgeTab: NSView {
     }
 
     /// Tinggi tab = ikon + jarak + panjang teks + bantalan.
-    var fittingHeight: CGFloat { ceil(Self.top + Self.iconSize + Self.gap + attributed.size().width + 18) }
+    var fittingHeight: CGFloat { ceil(top + Self.iconSize + gap + attributed.size().width + bottom) }
 
     func show(text: String, dot: Bool, symbol: String, alert: NSColor?, tip: String) {
         self.text = text
@@ -477,13 +518,13 @@ private final class EdgeTab: NSView {
                 r.fill(using: .sourceAtop)
                 return true
             }
-            tinted.draw(in: NSRect(x: (bounds.width - image.size.width) / 2, y: bounds.maxY - Self.top - image.size.height,
+            tinted.draw(in: NSRect(x: (bounds.width - image.size.width) / 2, y: bounds.maxY - top - image.size.height,
                                    width: image.size.width, height: image.size.height))
         }
         // Teks diputar; mulai tepat di bawah ikon.
         let string = attributed
         let size = string.size()
-        let top = bounds.maxY - Self.top - Self.iconSize - Self.gap
+        let top = bounds.maxY - self.top - Self.iconSize - gap
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         ctx.saveGState()
         if side == .right {
@@ -506,6 +547,7 @@ private final class EdgeTab: NSView {
         last = mouseStart
         dragged = false
         menuShown = false
+        if clickOnly { return }
         if event.modifierFlags.contains(.control) { menuShown = true; onMenu(); return }
         let work = DispatchWorkItem { [weak self] in
             guard let self, !self.dragged, self.mouseStart != nil else { return }
@@ -516,10 +558,10 @@ private final class EdgeTab: NSView {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
     }
 
-    override func rightMouseDown(with event: NSEvent) { onMenu() }
+    override func rightMouseDown(with event: NSEvent) { if !clickOnly { onMenu() } }
 
     override func mouseDragged(with event: NSEvent) {
-        guard !menuShown, let start = mouseStart, let prev = last else { return }
+        guard !clickOnly, !menuShown, let start = mouseStart, let prev = last else { return }
         let now = NSEvent.mouseLocation
         if !dragged {
             guard Self.isDrag(from: start, to: now) else { return }
@@ -535,6 +577,11 @@ private final class EdgeTab: NSView {
 
     override func mouseUp(with event: NSEvent) {
         hold?.cancel()
+        if clickOnly {
+            if bounds.contains(convert(event.locationInWindow, from: nil)) { onClick() }
+            mouseStart = nil
+            return
+        }
         if dragged { onDragEnded() } else if !menuShown { onClick() }
         mouseStart = nil
         last = nil

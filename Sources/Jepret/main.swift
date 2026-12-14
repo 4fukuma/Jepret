@@ -114,6 +114,18 @@ MainActor.assumeIsolated {
         NSApplication.shared.run()
     }
 
+    if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--meeting-cancel-test" {
+        NSApplication.shared.setActivationPolicy(.accessory)
+        MeetingCancelTest.run(folder: URL(fileURLWithPath: CommandLine.arguments[2]))
+        NSApplication.shared.run()
+    }
+
+    if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--cancel-dialog-snapshot" {
+        NSApplication.shared.setActivationPolicy(.accessory)
+        MeetingCancelTest.dialogSnapshot(out: URL(fileURLWithPath: CommandLine.arguments[2]))
+        NSApplication.shared.run()
+    }
+
     if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--float-dock-test" {
         NSApplication.shared.setActivationPolicy(.accessory)
         FloatDockTest.run(folder: URL(fileURLWithPath: CommandLine.arguments[2]))

@@ -41,6 +41,22 @@ enum Meeting {
     static let mineFile = "suara-saya.m4a"
 }
 
+/// Dialog konfirmasi batal rekam: tombol bawaan (Enter) = lanjut merekam, yang merah = hapus.
+enum MeetingCancel {
+    @MainActor
+    static func alert() -> NSAlert {
+        let a = NSAlert()
+        a.alertStyle = .warning
+        a.messageText = "Batalkan rekaman?"
+        a.informativeText = "Rekaman suara & layar meeting ini akan dihapus dan tidak dirangkum."
+        a.addButton(withTitle: "Lanjut merekam").keyEquivalent = "\r"
+        let delete = a.addButton(withTitle: "Hapus rekaman")
+        delete.hasDestructiveAction = true
+        delete.keyEquivalent = ""
+        return a
+    }
+}
+
 enum MeetingError: LocalizedError {
     case whisperMissing, modelMissing(String), noSpeech, noAPIKey, tool(String), api(String), refused(String)
 
@@ -169,6 +185,15 @@ final class MeetingRecorder {
         self.stream = stream
         self.sink = sink
         micEnabled = mic
+    }
+
+    /// Batalkan: hentikan rekaman tanpa diproses, lalu pindahkan folder meeting (suara, layar.mp4,
+    /// gambar kunci) ke Trash supaya masih bisa diambil kalau salah klik. Mengembalikan lokasinya di Trash.
+    func discard() async throws -> URL? {
+        guard let folder = await stop() else { return nil }
+        var trashed: NSURL?
+        try FileManager.default.trashItem(at: folder, resultingItemURL: &trashed)
+        return trashed as URL?
     }
 
     /// Suara terakhir tiap track untuk fitur Bantu jawab.

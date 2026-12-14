@@ -198,7 +198,7 @@ enum FloatDockTest {
                 guard let screen = MeetingFloat.homeScreen(), let image = try? await Capturer.capture(screen: screen) else {
                     lines.append("screenshot \(name) gagal"); return
                 }
-                let f = float.panelFrame
+                let f = float.panelFrame.union(float.cancelFrame ?? float.panelFrame)
                 let s = screen.backingScaleFactor
                 let area = NSRect(x: f.minX - 260, y: f.minY - 40, width: f.width + 520, height: f.height + 80).intersection(screen.frame)
                 let crop = CGRect(x: (area.minX - screen.frame.minX) * s, y: (screen.frame.maxY - area.maxY) * s,
@@ -227,9 +227,16 @@ enum FloatDockTest {
             try? await Task.sleep(nanoseconds: 200_000_000)
             f = float.panelFrame
             check("2 merekam: ● 12:34 BERHENTI, tetap rata kanan", float.title == "12:34 BERHENTI" && near(f.maxX, v.maxX, 0.01), "\(float.title) \(Int(f.width))×\(Int(f.height))")
+            if let c = float.cancelFrame {
+                check("2 ✕ Batal menempel di bawah tab, rata tepi", near(c.maxX, v.maxX, 0.01) && near(c.maxY, f.minY - 4, 1) && c.width == f.width,
+                      NSStringFromRect(c))
+            } else {
+                check("2 ✕ Batal muncul saat merekam", false)
+            }
             await shot("2-kanan-rekam.png")
             float.set(.idle)
             float.simulateMeeting(false)
+            check("2 ✕ Batal hilang saat tidak merekam", float.cancelFrame == nil)
 
             float.simulateDrag(to: NSPoint(x: v.minX + 260, y: v.midY))
             try? await Task.sleep(nanoseconds: 300_000_000)
@@ -266,5 +273,64 @@ enum FloatDockTest {
             try? lines.joined(separator: "\n").write(to: folder.appendingPathComponent("tes-tepi.txt"), atomically: true, encoding: .utf8)
             exit(failed == 0 ? 0 : 1)
         }
+    }
+}
+
+/// `--meeting-cancel-test <folder>`: rekam meeting + layar 3 dtk (tanpa mic, tanpa memutar suara), batalkan,
+/// cek folder pindah ke Trash utuh, lalu hapus salinan uji itu dari Trash. Laporan di <folder>.txt.
+/// `--cancel-dialog-snapshot <out.png>`: tampilkan dialog konfirmasi batal sebentar dan simpan screenshot-nya.
+enum MeetingCancelTest {
+    @MainActor
+    static func run(folder: URL) {
+        Task { @MainActor in
+            var lines: [String] = []
+            let rec = MeetingRecorder()
+            do {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                try await rec.start(folder: folder, useMic: false, recordScreen: true)
+                try await Task.sleep(nanoseconds: 3_000_000_000)
+                let before = (try? FileManager.default.contentsOfDirectory(atPath: folder.path).sorted()) ?? []
+                guard let trashed = try await rec.discard() else { throw RecorderError.writerFailed("discard nil") }
+                let after = (try? FileManager.default.contentsOfDirectory(atPath: trashed.path).sorted()) ?? []
+                let gone = !FileManager.default.fileExists(atPath: folder.path)
+                let ok = gone && !rec.isRecording && after.contains(Meeting.screenFile) && after.contains(Meeting.othersFile)
+                lines.append(ok ? "OK batal" : "GAGAL batal")
+                lines.append("sebelum batal: \(before.joined(separator: ", "))")
+                lines.append("folder asal hilang=\(gone) masih merekam=\(rec.isRecording) transkrip/rangkuman dibuat=\(after.contains("transkrip.md") || after.contains("rangkuman.md"))")
+                lines.append("di Trash: \(trashed.path) → \(after.joined(separator: ", "))")
+                try FileManager.default.removeItem(at: trashed)
+                lines.append("salinan uji di Trash dibersihkan")
+            } catch {
+                lines.append("ERROR \(error.localizedDescription)")
+            }
+            try? lines.joined(separator: "\n").write(toFile: folder.path + ".txt", atomically: true, encoding: .utf8)
+            exit(0)
+        }
+    }
+
+    @MainActor
+    static func dialogSnapshot(out: URL) {
+        let alert = MeetingCancel.alert()
+        // Dialog modal sungguhan (seperti di aplikasi); difoto dari dalam modal lalu ditutup otomatis.
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 900_000_000)
+            var report = "ERROR"
+            let window = alert.window
+            if let screen = window.screen ?? NSScreen.main, let image = try? await Capturer.capture(screen: screen) {
+                let s = screen.backingScaleFactor
+                let f = window.frame.insetBy(dx: -24, dy: -24).intersection(screen.frame)
+                let crop = CGRect(x: (f.minX - screen.frame.minX) * s, y: (screen.frame.maxY - f.maxY) * s, width: f.width * s, height: f.height * s)
+                if let part = image.cropping(to: crop), let png = NSBitmapImageRep(cgImage: part).representation(using: .png, properties: [:]) {
+                    try? png.write(to: out)
+                    let buttons = alert.buttons.map { "\($0.title)\($0.hasDestructiveAction ? "(merah)" : "")\($0.keyEquivalent == "\r" ? "(Enter)" : "")" }
+                    report = "OK " + buttons.joined(separator: " | ") + " default=\(window.defaultButtonCell?.title ?? "-")"
+                }
+            }
+            try? report.write(toFile: out.path + ".txt", atomically: true, encoding: .utf8)
+            NSApp.abortModal()
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        _ = alert.runModal()
+        exit(0)
     }
 }
