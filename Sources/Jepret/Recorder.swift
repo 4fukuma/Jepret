@@ -124,10 +124,14 @@ final class Recorder {
     private(set) var url: URL?
     private var audio: RecordAudio = .none
     var isRecording: Bool { stream != nil }
+    /// Waktu (jam host) frame pertama = detik 0 di MP4. Terisi setelah frame pertama masuk.
+    var firstFrameTime: CMTime { sink?.firstFrameTime ?? lastFirstFrameTime }
+    private var lastFirstFrameTime = CMTime.invalid
 
     /// `rect` dalam koordinat titik layar `screen` (asal kiri-bawah, seperti NSView).
     func start(screen: NSScreen, rect: NSRect, quality: RecordQuality, audio: RecordAudio,
-               outputURL: URL? = nil, showBorder: Bool = true, excludeSelf: Bool = true, fps: Int = 30) async throws {
+               outputURL: URL? = nil, showBorder: Bool = true, excludeSelf: Bool = true, fps: Int = 30,
+               frameTap: RecordingSink.FrameTap? = nil) async throws {
         guard stream == nil else { return }
         if audio.usesMic {
             let granted = await AVCaptureDevice.requestAccess(for: .audio)
@@ -169,6 +173,7 @@ final class Recorder {
         let sink = try RecordingSink(url: fileURL, width: width, height: height,
                                      codec: quality.codec, bitrate: quality.bitrate(width: width, height: height, fps: fps), fps: fps,
                                      audio: audio)
+        sink.frameTap = frameTap
         let stream = SCStream(filter: filter, configuration: config, delegate: sink)
         try stream.addStreamOutput(sink, type: .screen, sampleHandlerQueue: sink.queue)
         if audio.usesSystem {
@@ -197,6 +202,7 @@ final class Recorder {
         border = nil
         try? await stream.stopCapture()
         await sink.finish()
+        lastFirstFrameTime = sink.firstFrameTime
         self.stream = nil
         self.sink = nil
         startedAt = nil
@@ -237,7 +243,11 @@ enum RecorderError: LocalizedError {
 
 /// Menerima frame & audio dari SCStream di antrean sendiri, lalu menulis ke MP4.
 final class RecordingSink: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
+    /// Frame utuh + detiknya di MP4. Dipanggil di antrean sink; jangan lama-lama di sini.
+    typealias FrameTap = @Sendable (CVPixelBuffer, Double) -> Void
     let queue = DispatchQueue(label: "jepret.recording")
+    var frameTap: FrameTap?
+    private(set) var firstFrameTime = CMTime.invalid
     private let writer: AVAssetWriter
     private let videoInput: AVAssetWriterInput
     /// Suara Mac (SCStream .audio) dan mikrofon (.microphone) di track terpisah.
@@ -298,10 +308,14 @@ final class RecordingSink: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
             if !sessionStarted {
                 writer.startSession(atSourceTime: time)
                 sessionStarted = true
+                firstFrameTime = time
             }
             if videoInput.isReadyForMoreMediaData {
                 videoInput.append(sampleBuffer)
                 lastVideoTime = time
+            }
+            if let frameTap, let pixels = sampleBuffer.imageBuffer {
+                frameTap(pixels, CMTimeGetSeconds(CMTimeSubtract(time, firstFrameTime)))
             }
         } else if sessionStarted {
             let input: AVAssetWriterInput?

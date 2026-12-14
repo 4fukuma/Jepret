@@ -78,3 +78,100 @@ enum RecordTest {
         }
     }
 }
+
+/// `open -n -W Jepret.app --args --meeting-screen-test <folder> <detik> [slide|gerak] [detik-siaga]`
+/// Rekam meeting (suara Mac saja, tanpa mic, tanpa memutar suara) + layar penuh dengan jendela uji
+/// di depan, lalu tulis ringkasan ke <folder>/tes-layar.txt.
+/// slide = ganti slide tiap 3 detik (uji gambar kunci "layar berubah"), gerak = teks bergulir terus (ukuran terburuk).
+enum MeetingScreenTest {
+    static let slides = [
+        ("Omzet November", "Rp 120.000.000 · naik 18% dari Oktober", NSColor(red: 0.05, green: 0.42, blue: 0.36, alpha: 1)),
+        ("Target Desember", "500 order per hari · fokus Shopee & TikTok", NSColor(red: 0.13, green: 0.26, blue: 0.62, alpha: 1)),
+        ("Masalah ongkir", "Ongkir Jawa Timur naik 12% sejak 1 Desember", NSColor(red: 0.62, green: 0.2, blue: 0.12, alpha: 1)),
+        ("Keputusan", "Promo gratis ongkir mulai 20 Desember", NSColor(red: 0.35, green: 0.18, blue: 0.55, alpha: 1)),
+    ]
+
+    @MainActor
+    static func run(folder: URL, seconds: Double, moving: Bool, standby: Double) {
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        guard let screen = NSScreen.screens.first else { exit(1) }
+        let window = NSWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.level = .statusBar
+        let slide = SlideView(frame: NSRect(origin: .zero, size: screen.frame.size))
+        let mover = RecordTest.MovingView(frame: NSRect(origin: .zero, size: screen.frame.size))
+        window.contentView = moving ? mover : slide
+        window.orderFrontRegardless()
+        let began = Date()
+        let timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { _ in
+            MainActor.assumeIsolated {
+                if moving { mover.tick += 1; mover.needsDisplay = true; return }
+                let i = Int(Date().timeIntervalSince(began) / 3) % slides.count
+                if i != slide.index { slide.index = i; slide.needsDisplay = true }
+            }
+        }
+
+        Task { @MainActor in
+            var lines: [String] = []
+            let rec = MeetingRecorder()
+            do {
+                try await Task.sleep(nanoseconds: 300_000_000)
+                if standby > 0 {
+                    Meeting.persistPreroll = false
+                    Meeting.prerollSeconds = 600
+                    try await rec.startStandby()
+                    try await Task.sleep(nanoseconds: UInt64(standby * 1e9))
+                }
+                try await rec.start(folder: folder, useMic: false, recordScreen: true, screenExcludesSelf: false)
+                if let e = rec.screenError { throw e }
+                try await Task.sleep(nanoseconds: UInt64(seconds * 1e9))
+                _ = await rec.stop()
+                timer.invalidate()
+                window.orderOut(nil)
+
+                let video = folder.appendingPathComponent(Meeting.screenFile)
+                let bytes = (try FileManager.default.attributesOfItem(atPath: video.path)[.size] as? NSNumber)?.doubleValue ?? 0
+                let asset = AVURLAsset(url: video)
+                let duration = try await asset.load(.duration).seconds
+                let track = try await asset.loadTracks(withMediaType: .video).first
+                let size = try await track?.load(.naturalSize) ?? .zero
+                let codec = (try await track?.load(.formatDescriptions).first).map { CMFormatDescriptionGetMediaSubType($0) } ?? 0
+                let fourcc = String(bytes: withUnsafeBytes(of: codec.bigEndian) { Array($0) }, encoding: .ascii) ?? "?"
+                let mb = bytes / 1_048_576
+                lines.append(String(format: "OK layar.mp4 %@ %.0fx%.0f durasi=%.1fs ukuran=%.2fMB => %.1f MB/menit",
+                                    fourcc, size.width, size.height, duration, mb, mb / max(duration, 0.1) * 60))
+                let info = ScreenInfo.load(folder: folder)
+                lines.append(String(format: "suara mulai %.2fs sebelum layar (pre-record %.0fs)", info?.audioLead ?? -1, standby))
+                lines.append("gambar kunci=\(info?.frames.count ?? 0): " + (info?.frames ?? []).map { "\($0.file)@\($0.seconds)s(\($0.reason))" }.joined(separator: ", "))
+                if let first = info?.frames.first,
+                   let img = NSImage(contentsOf: folder.appendingPathComponent(Meeting.framesDir).appendingPathComponent(first.file)),
+                   let rep = img.representations.first {
+                    let kb = ((try? FileManager.default.attributesOfItem(atPath: folder.appendingPathComponent(Meeting.framesDir).appendingPathComponent(first.file).path)[.size] as? Int) ?? 0) / 1024
+                    lines.append("gambar pertama \(rep.pixelsWide)x\(rep.pixelsHigh) \(kb)KB")
+                }
+                for name in [Meeting.othersFile, Meeting.mineFile] {
+                    guard let f = try? AVAudioFile(forReading: folder.appendingPathComponent(name)) else { lines.append("\(name): tidak ada"); continue }
+                    lines.append(String(format: "%@: durasi=%.1fs", name, Double(f.length) / f.fileFormat.sampleRate))
+                }
+            } catch {
+                lines.append("ERROR \(error.localizedDescription)")
+            }
+            try? lines.joined(separator: "\n").write(to: folder.appendingPathComponent("tes-layar.txt"), atomically: true, encoding: .utf8)
+            exit(0)
+        }
+    }
+
+    final class SlideView: NSView {
+        var index = 0
+        override func draw(_ dirtyRect: NSRect) {
+            let (title, body, color) = MeetingScreenTest.slides[index]
+            color.setFill()
+            bounds.fill()
+            NSColor(white: 1, alpha: 0.12).setFill()
+            NSRect(x: 0, y: 0, width: bounds.width * CGFloat(index + 1) / CGFloat(MeetingScreenTest.slides.count), height: 18).fill()
+            let big: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 72, weight: .bold), .foregroundColor: NSColor.white]
+            let small: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 40, weight: .medium), .foregroundColor: NSColor(white: 1, alpha: 0.9)]
+            ("Slide \(index + 1): \(title)" as NSString).draw(at: NSPoint(x: 90, y: bounds.midY + 30), withAttributes: big)
+            (body as NSString).draw(at: NSPoint(x: 90, y: bounds.midY - 50), withAttributes: small)
+        }
+    }
+}

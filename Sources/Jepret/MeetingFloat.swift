@@ -240,8 +240,14 @@ final class MeetingFloat {
             item.state = Meeting.prerollSeconds == seconds ? .on : .off
             menu.addItem(item)
         }
+        menu.addItem(.separator())
+        let screen = NSMenuItem(title: "Rekam layar juga", action: #selector(MenuTarget.toggleScreen(_:)), keyEquivalent: "")
+        screen.target = menuTarget
+        screen.state = Meeting.recordScreen ? .on : .off
+        screen.toolTip = "Tampilan utama ikut direkam ke layar.mp4 + gambar kunci untuk rangkuman"
+        menu.addItem(screen)
         menuTarget.onPick = { [weak self] seconds in self?.onPrerollChange(seconds) }
-        menu.popUp(positioning: nil, at: NSPoint(x: pill.bounds.maxX - 150, y: pill.bounds.minY - 4), in: pill)
+        menu.popUp(positioning: nil, at: NSPoint(x: pill.bounds.maxX - 170, y: pill.bounds.minY - 4), in: pill)
     }
 
     private func ensureOnScreen() {
@@ -255,6 +261,7 @@ final class MeetingFloat {
 private final class MenuTarget: NSObject {
     var onPick: (Double) -> Void = { _ in }
     @objc func pick(_ sender: NSMenuItem) { onPick(Double(sender.tag)) }
+    @objc func toggleScreen(_ sender: NSMenuItem) { Meeting.recordScreen.toggle() }
 }
 
 /// Isi tombol: ikon + teks di kapsul. Klik = aksi, seret = pindah.

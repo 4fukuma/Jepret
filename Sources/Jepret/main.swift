@@ -105,6 +105,15 @@ MainActor.assumeIsolated {
         NSApplication.shared.run()
     }
 
+    // `--meeting-screen-test <folder> <detik> [slide|gerak] [detik-siaga]`: rekam meeting + layar, laporan ke <folder>/tes-layar.txt.
+    if CommandLine.arguments.count >= 4, CommandLine.arguments[1] == "--meeting-screen-test" {
+        let args = CommandLine.arguments
+        NSApplication.shared.setActivationPolicy(.accessory)
+        MeetingScreenTest.run(folder: URL(fileURLWithPath: args[2]), seconds: Double(args[3]) ?? 10,
+                              moving: args.count >= 5 && args[4] == "gerak", standby: args.count >= 6 ? Double(args[5]) ?? 0 : 0)
+        NSApplication.shared.run()
+    }
+
     if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--float-snapshot" {
         NSApplication.shared.setActivationPolicy(.prohibited)
         MeetingFloat().snapshot(to: URL(fileURLWithPath: CommandLine.arguments[2]))
