@@ -141,8 +141,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             i.state = on ? .on : .off
             micMenu.addItem(i)
         }
-        let status = NSMenuItem(title: micGuard.isActive ? "Mic dipakai: \(micGuard.users.joined(separator: ", "))"
-                                                         : "Mic tidak dipakai aplikasi lain", action: nil, keyEquivalent: "")
+        let lit = micGuard.isShowing ? "cahaya menyala" : MicGuardSettings.mode == .suara ? "sepi, cahaya mati" : "cahaya mati"
+        let status = NSMenuItem(title: micGuard.isActive ? "Mic dibuka: \(micGuard.users.joined(separator: ", ")) (\(lit))"
+                                                         : "Mic tidak dibuka aplikasi lain", action: nil, keyEquivalent: "")
         status.isEnabled = false
         micMenu.addItem(status)
         let device = NSMenuItem(title: "Perangkat: \(micGuard.deviceName)", action: nil, keyEquivalent: "")
@@ -150,6 +151,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         micMenu.addItem(device)
         micMenu.addItem(.separator())
         item("Nyala (cahaya di tepi layar saat mic aktif)", MicGuardSettings.enabled, #selector(toggleMicGuard))
+        micMenu.addItem(.separator())
+        for (i, m) in MicGuardSettings.Mode.allCases.enumerated() {
+            item(m.label, MicGuardSettings.mode == m, #selector(pickMicMode(_:)), tag: i)
+        }
         micMenu.addItem(.separator())
         for (i, t) in MicGuardSettings.Thickness.allCases.enumerated() {
             item(t.label, MicGuardSettings.thickness == t, #selector(pickMicThickness(_:)), tag: i)
@@ -163,6 +168,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func toggleMicGuard() { MicGuardSettings.enabled.toggle(); micGuard.settingsChanged(); buildMicMenu() }
+    @objc private func pickMicMode(_ sender: NSMenuItem) {
+        MicGuardSettings.mode = MicGuardSettings.Mode.allCases[sender.tag]; micGuard.refresh(); buildMicMenu()
+    }
     @objc private func pickMicThickness(_ sender: NSMenuItem) {
         MicGuardSettings.thickness = MicGuardSettings.Thickness.allCases[sender.tag]; micGuard.settingsChanged(); buildMicMenu()
     }

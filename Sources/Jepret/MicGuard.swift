@@ -23,6 +23,15 @@ enum MicGuardSettings {
         }
     }
 
+    /// Kapan cahaya muncul. Bawaan: hanya saat ada suara, karena Discord tetap membuka mic walau di-mute.
+    enum Mode: String, CaseIterable { case suara, selalu
+        var label: String { self == .suara ? "Hanya saat ada suara (10 detik terakhir)" : "Selalu saat mic terbuka" }
+    }
+    static var mode: Mode {
+        get { Mode(rawValue: UserDefaults.standard.string(forKey: "micGuardMode") ?? "") ?? .suara }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: "micGuardMode") }
+    }
+
     static var enabled: Bool {
         get { UserDefaults.standard.object(forKey: "micGuard") as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: "micGuard") }
@@ -46,9 +55,12 @@ enum MicGuardSettings {
 final class MicGuard {
     /// Nama aplikasi yang sedang memakai mic (selain Jepret). Kosong = tidak ada.
     private(set) var users: [String] = []
+    /// PID pemakai mic (untuk uji).
+    private(set) var userPIDs: Set<pid_t> = []
     private(set) var deviceName = "-"
     var isActive: Bool { !users.isEmpty }
     var isShowing: Bool { !overlays.isEmpty }
+    var meterRunning: Bool { meter.isRunning }
     /// Diisi AppDelegate: apakah Jepret sendiri sedang merekam pakai mic.
     var selfRecording: () -> Bool = { false }
     var onChange: () -> Void = {}
@@ -62,6 +74,17 @@ final class MicGuard {
     private let meter = MicLevelMeter()
     private(set) var level: Float = 0
     private var simulated = false
+    /// Mic sedang dibuka aplikasi lain (dan Penjaga Mic nyala).
+    private(set) var micOpen = false
+    /// Mode uji memakai mode sendiri tanpa menimpa pengaturan pemakai.
+    var modeOverride: MicGuardSettings.Mode?
+    var mode: MicGuardSettings.Mode { modeOverride ?? MicGuardSettings.mode }
+    /// Mode "suara": cahaya bertahan selama ini setelah suara terakhir.
+    var voiceHold: TimeInterval = 10
+    /// Level (0…1, di atas derau ruangan) yang dihitung "ada suara": ±16 dB di atas derau.
+    static let voiceThreshold: Float = 0.35
+    private(set) var lastVoice: Date?
+    private var hideWork: DispatchWorkItem?
     private var screenObserver: NSObjectProtocol?
 
     // Listener CoreAudio memanggil blok ini di antrean utama.
@@ -141,6 +164,7 @@ final class MicGuard {
     func refresh() {
         guard running else { return }
         var names: [String] = []
+        var pids: Set<pid_t> = []
         if #available(macOS 14.4, *) {
             let processes = Self.processObjects()
             // Pasang listener "mulai/berhenti pakai mic" di tiap proses yang baru muncul.
@@ -155,29 +179,55 @@ final class MicGuard {
             for p in processes where Self.flag(p, kAudioProcessPropertyIsRunningInput) {
                 // Jepret sendiri (meeting, meter level) tidak dihitung.
                 guard let pid = Self.pid(of: p), pid != getpid() else { continue }
+                pids.insert(pid)
                 let name = Self.appName(pid: pid, bundle: Self.bundleID(p))
                 if !names.contains(name) { names.append(name) }
             }
-        } else if device != kAudioObjectUnknown, Self.flag(device, kAudioDevicePropertyDeviceIsRunningSomewhere), !meter.isRunning {
+        } else if device != kAudioObjectUnknown, Self.flag(device, kAudioDevicePropertyDeviceIsRunningSomewhere) {
+            // macOS < 14.4: tidak bisa membedakan pemakai, jadi meter tidak dinyalakan (meter sendiri akan
+            // membuat perangkat terus "running" → cahaya tidak pernah hilang).
             names = ["aplikasi lain"]
         }
         let changedUsers = names != users
         users = names
-        let show = MicGuardSettings.enabled && !names.isEmpty && !(MicGuardSettings.hideWhileSelfRecording && selfRecording())
-        if show {
-            if overlays.isEmpty { showOverlays() }
-            meter.start()
+        userPIDs = pids
+        micOpen = MicGuardSettings.enabled && !names.isEmpty && !(MicGuardSettings.hideWhileSelfRecording && selfRecording())
+        if micOpen {
+            // Meter hidup hanya SETELAH aplikasi lain membuka mic, dan mati begitu mereka berhenti.
+            if #available(macOS 14.4, *) { meter.start() }
+            if mode == .selalu || voiceRecent { if overlays.isEmpty { showOverlays() } }
+            else if !overlays.isEmpty { hideOverlays(animated: true) }
         } else {
             meter.stop()
             level = 0
+            lastVoice = nil
+            hideWork?.cancel()
             if !overlays.isEmpty { hideOverlays(animated: true) }
         }
         if changedUsers { onChange() }
     }
 
+    private var voiceRecent: Bool { lastVoice.map { Date().timeIntervalSince($0) < voiceHold } ?? false }
+
     private func levelChanged(_ value: Float) {
         level = value
         overlays.forEach { $0.setLevel(value) }
+        guard micOpen, value >= Self.voiceThreshold else { return }
+        lastVoice = Date()
+        guard mode == .suara else { return }
+        if overlays.isEmpty { showOverlays() }
+        // Hilang lagi kalau sepi selama `voiceHold` detik.
+        hideWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.mode == .suara, !self.voiceRecent, !self.overlays.isEmpty else { return }
+                self.hideOverlays(animated: true)
+                self.onChange()
+            }
+        }
+        hideWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + voiceHold + 0.05, execute: work)
+        onChange()
     }
 
     /// Untuk uji: anggap ada suara masuk setinggi `value` (0…1).
@@ -430,7 +480,7 @@ final class MicLevelMeter: @unchecked Sendable {
         var sum: Float = 0
         for i in 0..<Int(buffer.frameLength) { sum += data[i] * data[i] }
         let db = 10 * log10(max(sum / Float(buffer.frameLength), 1e-10))
-        let base = floor.map { db < $0 ? db : $0 + (db - $0) * 0.003 } ?? db
+        let base = floor.map { db < $0 ? db : $0 + (db - $0) * 0.0005 } ?? db
         floor = base
         let target = Self.level(above: db - base)
         smoothed = target > smoothed ? target : smoothed * 0.8 + target * 0.2

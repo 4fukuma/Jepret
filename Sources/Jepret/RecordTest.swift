@@ -353,8 +353,6 @@ enum MicGuardTest {
     @MainActor
     static func run(folder: URL) {
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let guardian = MicGuard()
-        guardian.capturable = true
         Task { @MainActor in
             var lines: [String] = []
             var failed = 0
@@ -367,46 +365,60 @@ enum MicGuardTest {
                 while !done(), Date().timeIntervalSince(t0) < limit { try? await Task.sleep(nanoseconds: 50_000_000) }
                 return Date().timeIntervalSince(t0)
             }
-            @MainActor func shot(_ name: String) async {
-                guard let screen = NSScreen.screens.first, let image = try? await Capturer.capture(screen: screen),
-                      let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
-                    lines.append("screenshot \(name) gagal"); return
-                }
-                try? png.write(to: folder.appendingPathComponent(name))
+            func helper(_ seconds: Int) -> Process {
+                let p = Process()
+                p.executableURL = Bundle.main.executableURL
+                p.arguments = ["--mic-hold", "\(seconds)"]
+                try? p.run()
+                return p
             }
+            lines.append("Penjaga Mic menyala=\(MicGuardSettings.enabled) mode-pemakai=\(MicGuardSettings.mode.rawValue) mic.izin=\(AVCaptureDevice.authorizationStatus(for: .audio) == .authorized)")
 
-            lines.append("Penjaga Mic menyala=\(MicGuardSettings.enabled) mic.izin=\(AVCaptureDevice.authorizationStatus(for: .audio) == .authorized)")
-            guardian.start()
+            // A. "Selalu saat mic terbuka".
+            let a = MicGuard()
+            a.modeOverride = .selalu
+            a.start()
             try? await Task.sleep(nanoseconds: 400_000_000)
-            lines.append("perangkat input: \(guardian.deviceName); awal dipakai: \(guardian.users.isEmpty ? "-" : guardian.users.joined(separator: ", "))")
-            check("0 awal: tidak ada cahaya", !guardian.isShowing || !guardian.users.isEmpty)
-            let named = ["/Applications/Discord.app", "/Applications/Google Chrome.app"].filter { FileManager.default.fileExists(atPath: $0) }
-            for app in named {
-                // Nama dari proses helper dalam bundle (tanpa menjalankan apa pun): cek fungsi pemetaan jalur.
-                lines.append("pemetaan nama: \(app) → \(FileManager.default.displayName(atPath: app).replacingOccurrences(of: ".app", with: ""))")
-            }
-
-            let helper = Process()
-            helper.executableURL = Bundle.main.executableURL
-            helper.arguments = ["--mic-hold", "6"]
-            do { try helper.run() } catch { lines.append("helper gagal: \(error.localizedDescription)") }
-            let detect = await wait(4) { guardian.isShowing }
-            check("1 aplikasi lain buka mic → cahaya muncul + nama aplikasinya", guardian.isShowing && guardian.users == ["Jepret"],
-                  String(format: "%.2fs, dipakai: %@", detect, guardian.users.joined(separator: ", ")))
-            check("1 cahaya di semua layar", guardian.isShowing, "layar=\(NSScreen.screens.count)")
-            try? await Task.sleep(nanoseconds: 700_000_000)   // fade 0,3 dtk + level meter
-            lines.append(String(format: "level suara terbaca (ruang sepi, tanpa memutar suara): %.2f", guardian.level))
-            await shot("1-mic-terbuka-sepi.png")
-            guardian.simulateLevel(1)
+            lines.append("perangkat input: \(a.deviceName); awal dibuka: \(a.users.isEmpty ? "-" : a.users.joined(separator: ", "))")
+            let baseline = a.userPIDs
+            check("A0 awal: cahaya & meter hanya kalau sudah ada pemakai lain", a.isShowing == !baseline.isEmpty && a.meterRunning == !baseline.isEmpty,
+                  "pemakai awal: \(baseline.count)")
+            let h1 = helper(4)
+            let t1 = await wait(4) { a.userPIDs.contains(h1.processIdentifier) && a.isShowing }
+            check("A1 aplikasi lain buka mic → terdeteksi + cahaya + nama", a.userPIDs.contains(h1.processIdentifier) && a.isShowing,
+                  String(format: "%.2fs, %@", t1, a.users.joined(separator: ", ")))
+            check("A1 meter hidup setelah aplikasi lain membuka mic", a.meterRunning)
+            let off1 = await wait(8) { !h1.isRunning && !a.userPIDs.contains(h1.processIdentifier) }
             try? await Task.sleep(nanoseconds: 400_000_000)
-            await shot("2-suara-masuk.png")
+            check("A2 helper tutup → hilang dari daftar; meter/cahaya hanya bertahan kalau pemakai lain masih ada",
+                  !a.userPIDs.contains(h1.processIdentifier) && a.meterRunning == !a.userPIDs.isEmpty && a.isShowing == !a.userPIDs.isEmpty,
+                  String(format: "%.1fs, sisa: %@", off1, a.users.isEmpty ? "-" : a.users.joined(separator: ", ")))
+            a.stop()
 
-            let off = await wait(9) { !helper.isRunning && !guardian.isShowing }
-            check("2 aplikasi lain tutup mic → cahaya hilang (Jepret sendiri tidak dihitung)", !guardian.isShowing,
-                  String(format: "%.1fs setelah helper %@", off, helper.isRunning ? "masih jalan" : "keluar (kode \(helper.terminationStatus))"))
-            check("3 skala level: derau ruangan = redup, bicara (+30 dB) = terang",
+            // B. "Hanya saat ada suara" (bawaan): mic terbuka tapi sepi (Discord di-mute) = tanpa cahaya.
+            let b = MicGuard()
+            b.modeOverride = .suara
+            b.voiceHold = 2
+            b.start()
+            let h2 = helper(9)
+            _ = await wait(4) { b.userPIDs.contains(h2.processIdentifier) }
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            check("B1 mic terbuka tapi sepi → tanpa cahaya", !b.users.isEmpty && !b.isShowing,
+                  String(format: "dibuka: %@, level ruang %.2f (ambang %.2f)", b.users.joined(separator: ", "), b.level, MicGuard.voiceThreshold))
+            b.simulateLevel(0.8)
+            let t2 = await wait(1) { b.isShowing }
+            check("B2 ada suara masuk → cahaya muncul", b.isShowing, String(format: "%.2fs", t2))
+            b.simulateLevel(0.05)
+            let t3 = await wait(4) { !b.isShowing }
+            check("B3 sepi lagi → cahaya hilang setelah jeda (uji 2 dtk, aslinya 10 dtk)", !b.isShowing && h2.isRunning, String(format: "%.1fs", t3))
+            _ = await wait(10) { !h2.isRunning && !b.userPIDs.contains(h2.processIdentifier) }
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            check("B4 helper tutup → meter hanya hidup kalau pemakai lain masih ada", b.meterRunning == !b.userPIDs.isEmpty,
+                  "sisa: \(b.users.isEmpty ? "-" : b.users.joined(separator: ", "))")
+            b.stop()
+
+            check("C skala level: derau ruangan = redup, bicara (+30 dB) = terang",
                   MicLevelMeter.level(above: 3) == 0 && MicLevelMeter.level(above: 30) == 1 && MicLevelMeter.level(above: 19) > 0.4)
-            guardian.stop()
             lines.insert(failed == 0 ? "OK semua lolos" : "GAGAL \(failed)", at: 0)
             try? lines.joined(separator: "\n").write(to: folder.appendingPathComponent("tes-mic.txt"), atomically: true, encoding: .utf8)
             exit(failed == 0 ? 0 : 1)
