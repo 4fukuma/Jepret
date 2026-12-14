@@ -114,6 +114,16 @@ MainActor.assumeIsolated {
         NSApplication.shared.run()
     }
 
+    if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--mic-hold" {
+        MicGuardTest.hold(seconds: Double(CommandLine.arguments[2]) ?? 5)
+    }
+
+    if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--mic-guard-test" {
+        NSApplication.shared.setActivationPolicy(.accessory)
+        MicGuardTest.run(folder: URL(fileURLWithPath: CommandLine.arguments[2]))
+        NSApplication.shared.run()
+    }
+
     if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--meeting-cancel-test" {
         NSApplication.shared.setActivationPolicy(.accessory)
         MeetingCancelTest.run(folder: URL(fileURLWithPath: CommandLine.arguments[2]))

@@ -30,6 +30,15 @@ Uji rekam nyata: `open -n -W /Applications/Jepret.app --args --record-test <out.
 
 Catatan: `build.sh` menandatangani dengan sertifikat lokal "Jepret Local Signing" di Keychain login, supaya izin Rekam Layar tetap berlaku antar build. Tanpa sertifikat itu, build jatuh ke ad-hoc dan izin diminta ulang tiap build.
 
+## Penjaga Mic (bawaan nyala)
+Cahaya tipis oranye di tepi semua layar selama ada aplikasi lain (Discord, Google Meet di browser, Zoom, …) yang membuka mikrofon, supaya tidak lupa mic masih terbuka.
+- **Redup** = mic terbuka tapi sepi. **Lebih terang** = ada suara masuk ke mic. Catatan: Discord yang di-mute tetap membuka mic, jadi cahaya tetap ada (redup); terang berarti mic menangkap suara, bukan berarti Discord mengirimkannya.
+- Garis 3 pt (Tipis) atau 5 pt (Sedang) + glow lembut ±12 pt ke dalam, muncul/hilang dengan fade 0,3 dtk. Tembus klik, di semua layar, semua Spaces, dan di atas aplikasi layar penuh. Tidak ikut terlihat saat berbagi layar / rekam layar.
+- Menu → **Penjaga Mic**: nama aplikasi yang memakai mic + perangkat input (ikut berganti kalau AirPods dipasang), Nyala/Mati, Tipis/Sedang, warna Oranye/Merah/Kuning, dan "Sembunyikan saat Jepret sendiri merekam" (bawaan mati).
+- Hemat daya: hanya listener CoreAudio (tanpa polling); jendela cahaya dibuat hanya saat mic aktif. Rekaman Jepret sendiri tidak dihitung.
+- Kecerahan dibaca dari level mic selama cahaya tampil (memakai izin Mikrofon Jepret yang sudah ada). Suaranya langsung dibuang, tidak direkam/disimpan. Karena itu macOS bisa ikut menampilkan Jepret di daftar "mikrofon sedang dipakai".
+- Uji tanpa memutar suara: `open -n -W build/Jepret.app --args --mic-guard-test <folder>` (proses pembantu `--mic-hold` membuka mic sebentar) → `tes-mic.txt` + screenshot layar penuh.
+
 ## Rekam meeting + rangkuman (⌘⇧0)
 
 1. Mulai meeting di Discord/Google Meet → tekan **⌘⇧0** (atau menu → Rekam meeting + rangkum).
