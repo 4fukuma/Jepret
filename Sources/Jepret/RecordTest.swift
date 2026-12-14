@@ -175,3 +175,96 @@ enum MeetingScreenTest {
         }
     }
 }
+
+/// `open -n -W Jepret.app --args --float-dock-test <folder>`: uji tombol melayang di tepi layar MacBook
+/// (posisi uji sendiri, pengaturan pemakai tidak disentuh). Laporan + potongan screenshot di <folder>.
+enum FloatDockTest {
+    @MainActor
+    static func run(folder: URL) {
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        MeetingFloat.persist = false
+        let float = MeetingFloat()
+        float.hoverEnabled = false
+        float.setVisible(true)
+        Task { @MainActor in
+            var lines: [String] = []
+            var failed = 0
+            func check(_ name: String, _ ok: Bool, _ detail: String = "") {
+                if !ok { failed += 1 }
+                lines.append("\(ok ? "OK  " : "GAGAL") \(name)\(detail.isEmpty ? "" : " — " + detail)")
+            }
+            func near(_ a: CGFloat, _ b: CGFloat, _ tol: CGFloat = 1) -> Bool { abs(a - b) <= tol }
+            @MainActor func shot(_ name: String) async {
+                try? await Task.sleep(nanoseconds: 450_000_000)
+                guard let screen = MeetingFloat.homeScreen(), let image = try? await Capturer.capture(screen: screen) else {
+                    lines.append("screenshot \(name) gagal"); return
+                }
+                let f = float.panelFrame
+                let s = screen.backingScaleFactor
+                var area = NSRect(x: f.minX - 240, y: f.minY - 50, width: f.width + 480, height: f.height + 100)
+                area = area.intersection(screen.frame)
+                let crop = CGRect(x: (area.minX - screen.frame.minX) * s, y: (screen.frame.maxY - area.maxY) * s,
+                                  width: area.width * s, height: area.height * s)
+                guard let part = image.cropping(to: crop),
+                      let png = NSBitmapImageRep(cgImage: part).representation(using: .png, properties: [:]) else { return }
+                try? png.write(to: folder.appendingPathComponent(name))
+            }
+
+            guard let screen = MeetingFloat.homeScreen() else { exit(1) }
+            let id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0
+            let v = screen.visibleFrame
+            let band = MeetingFloat.band(on: screen)
+            lines.append("layar: \(screen.localizedName) bawaan=\(CGDisplayIsBuiltin(id) != 0) layar-total=\(NSScreen.screens.count) visible=\(NSStringFromRect(v))")
+            try? await Task.sleep(nanoseconds: 300_000_000)
+
+            let full = float.frame(expanded: true).width
+            var f = float.panelFrame
+            check("1 menempel tepi kanan", near(f.maxX, v.maxX), "maxX=\(f.maxX) tepi=\(v.maxX)")
+            let hidden = 1 - f.width / full
+            check("1 ±60% tersembunyi", f.width == 34 || abs(hidden - 0.6) < 0.03, String(format: "terlihat %.0f dari %.0f pt (%.0f%% tersembunyi)", f.width, full, hidden * 100))
+            await shot("1-kanan-sembunyi.png")
+
+            float.setExpanded(true, animated: false)
+            f = float.panelFrame
+            check("2 keluar penuh saat didekati", near(f.width, full) && near(f.maxX, v.maxX), "lebar=\(f.width)")
+            await shot("2-kanan-keluar.png")
+
+            float.simulateDrag(to: NSPoint(x: v.minX + 260, y: v.midY))
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            f = float.panelFrame
+            check("3 dilepas dekat kiri → snap ke kiri", MeetingFloat.side == .left && near(f.minX, v.minX), "minX=\(f.minX)")
+            check("3 tinggi ikut posisi lepas", near(f.minY, min(max(v.midY, band.lowerBound), band.upperBound), 2), "y=\(f.minY)")
+            await shot("3-kiri-keluar.png")
+            float.setExpanded(false, animated: false)
+            f = float.panelFrame
+            check("3 kiri tersembunyi, tetap di tepi", near(f.minX, v.minX) && f.width < full, "lebar=\(f.width)")
+            await shot("4-kiri-sembunyi.png")
+
+            float.simulateDrag(to: NSPoint(x: v.midX + 300, y: v.maxY + 600))
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            f = float.panelFrame
+            check("5 seret ke luar atas → snap kanan + dijepit di bawah pita judul jendela",
+                  MeetingFloat.side == .right && near(f.maxX, v.maxX) && f.maxY <= v.maxY - MeetingFloat.titleBarBand + 0.5,
+                  "maxY=\(f.maxY) batas=\(v.maxY - MeetingFloat.titleBarBand)")
+            float.simulateDrag(to: NSPoint(x: v.maxX - 40, y: v.minY - 400))
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            f = float.panelFrame
+            check("6 seret ke bawah layar → dijepit di atas Dock", near(f.minY, band.lowerBound), "y=\(f.minY)")
+
+            MeetingFloat.heightFraction = 7
+            NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            f = float.panelFrame
+            check("7 layar berubah → tetap di layar MacBook & dalam batas", screen.visibleFrame.contains(f), NSStringFromRect(f))
+
+            check("8 gerak 3 pt = klik", !MeetingFloat.isDrag(from: .zero, to: NSPoint(x: 3, y: 2)))
+            check("8 gerak 6 pt = seret", MeetingFloat.isDrag(from: .zero, to: NSPoint(x: 6, y: 0)))
+            check("9 selalu di atas + semua Spaces + layar penuh",
+                  float.level.rawValue >= NSWindow.Level.floating.rawValue && float.behavior.contains(.canJoinAllSpaces) && float.behavior.contains(.fullScreenAuxiliary))
+
+            lines.insert(failed == 0 ? "OK semua lolos" : "GAGAL \(failed)", at: 0)
+            try? lines.joined(separator: "\n").write(to: folder.appendingPathComponent("tes-tepi.txt"), atomically: true, encoding: .utf8)
+            exit(failed == 0 ? 0 : 1)
+        }
+    }
+}

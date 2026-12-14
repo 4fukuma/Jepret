@@ -65,7 +65,9 @@ enum MeetingDetector {
     }
 }
 
-/// Tombol rekam meeting kecil yang selalu di atas, bisa digeser, posisinya diingat.
+/// Tombol rekam meeting kecil yang menempel di tepi kiri/kanan layar MacBook, setengah tersembunyi,
+/// keluar penuh saat kursor mendekat. Bisa diseret naik-turun; dilepas jauh dari tepi → menempel lagi
+/// ke tepi terdekat. Sisi dan tinggi diingat.
 /// Berkedip oranye kalau meeting terdeteksi tapi belum direkam, kuning kalau
 /// meeting sepertinya sudah selesai tapi rekaman masih jalan.
 @MainActor
@@ -73,6 +75,8 @@ final class MeetingFloat {
     enum State: Equatable {
         case idle, recording(Date), busy(String)
     }
+
+    enum Side: String { case left, right }
 
     var onClick: () -> Void = {}
     var onHelp: () -> Void = {}
@@ -90,21 +94,84 @@ final class MeetingFloat {
     private var misses = 0
     private var tick: Timer?
     private let panel: NSPanel
+    private let clip = NSView()
     private let pill = Pill()
     private let helpPanel: NSPanel
     private let helpPill = Pill()
     private let menuTarget = MenuTarget()
-    var frame: NSRect { panel.frame }
+    private(set) var expanded = false
+    private var dragging = false
+    private var menuOpen = false
+    private var collapseWork: DispatchWorkItem?
+    private var monitors: [Any] = []
+
+    static let height: CGFloat = 32
+    /// Bagian tombol yang tersembunyi di luar tepi saat tidak didekati.
+    static let hiddenFraction: CGFloat = 0.6
+    /// Jarak kursor (pt) dari tombol yang membuatnya keluar penuh.
+    static let nearDistance: CGFloat = 28
+    /// Pita atas yang dihindari supaya tidak menutupi tombol merah-kuning-hijau jendela yang dimaksimalkan.
+    static let titleBarBand: CGFloat = 56
+
+    /// Bentuk penuh (untuk menaruh panel Bantu jawab).
+    var frame: NSRect { frame(expanded: true) }
 
     static var enabled: Bool {
         get { UserDefaults.standard.object(forKey: "floatMeeting") as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: "floatMeeting") }
     }
 
+    /// Mode uji memakai posisi sendiri tanpa menimpa pengaturan pemakai.
+    nonisolated(unsafe) static var persist = true
+    nonisolated(unsafe) private static var testSide: Side?
+    nonisolated(unsafe) private static var testY: Double?
+
+    static var side: Side {
+        get {
+            if !persist { return testSide ?? .right }
+            if let raw = UserDefaults.standard.string(forKey: "floatEdgeSide"), let s = Side(rawValue: raw) { return s }
+            // Posisi bebas dari versi lama → sisi terdekat.
+            if let old = UserDefaults.standard.string(forKey: "floatMeetingOrigin"), let screen = homeScreen() {
+                return NSPointFromString(old).x < screen.frame.midX ? .left : .right
+            }
+            return .right
+        }
+        set { if persist { UserDefaults.standard.set(newValue.rawValue, forKey: "floatEdgeSide") } else { testSide = newValue } }
+    }
+
+    /// Tinggi 0 (bawah) … 1 (atas) di dalam pita yang boleh ditempati.
+    static var heightFraction: Double {
+        get {
+            if !persist { return testY ?? 0.8 }
+            if let v = UserDefaults.standard.object(forKey: "floatEdgeY") as? Double { return min(max(v, 0), 1) }
+            if let old = UserDefaults.standard.string(forKey: "floatMeetingOrigin"), let screen = homeScreen() {
+                let band = band(on: screen)
+                return min(max(Double((NSPointFromString(old).y - band.lowerBound) / max(1, band.upperBound - band.lowerBound)), 0), 1)
+            }
+            return 0.8
+        }
+        set { if persist { UserDefaults.standard.set(newValue, forKey: "floatEdgeY") } else { testY = newValue } }
+    }
+
+    /// Layar MacBook (bawaan). Laptop tertutup / Mac desktop → layar utama.
+    static func homeScreen() -> NSScreen? {
+        NSScreen.screens.first { screen in
+            guard let n = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else { return false }
+            return CGDisplayIsBuiltin(n.uint32Value) != 0
+        } ?? NSScreen.screens.first
+    }
+
+    /// Rentang y (titik bawah tombol) yang boleh: di atas Dock, di bawah pita judul jendela.
+    static func band(on screen: NSScreen) -> ClosedRange<CGFloat> {
+        let v = screen.visibleFrame
+        let low = v.minY + 8, high = max(low, v.maxY - titleBarBand - height)
+        return low...high
+    }
+
     init() {
-        panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 150, height: 32),
+        panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 150, height: Self.height),
                         styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        helpPanel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 128, height: 32),
+        helpPanel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 128, height: Self.height),
                             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         for p in [panel, helpPanel] {
             p.level = .floating
@@ -119,51 +186,174 @@ final class MeetingFloat {
         helpPill.onClick = { [weak self] in self?.onHelp() }
         helpPill.show("Bantu jawab", symbol: "sparkles", fill: NSColor(white: 0.12, alpha: 0.92), alert: nil,
                       tip: "Saran jawaban dari 45 detik terakhir (⌘⇧8)")
-        helpPanel.setContentSize(NSSize(width: helpPill.fittingWidth, height: 32))
-        panel.contentView = pill
+        helpPanel.setContentSize(NSSize(width: helpPill.fittingWidth, height: Self.height))
+        // Panel = potongan yang terlihat; tombol penuh di dalamnya dipotong di tepi layar.
+        clip.wantsLayer = true
+        clip.layer?.masksToBounds = true
+        clip.addSubview(pill)
+        panel.contentView = clip
         pill.onClick = { [weak self] in
             guard let self else { return }
             if case .busy = self.state { return }
             self.onClick()
         }
         pill.onMenu = { [weak self] in self?.showMenu() }
-        pill.onMoved = { [weak self] in
-            guard let self else { return }
-            UserDefaults.standard.set(NSStringFromPoint(self.panel.frame.origin), forKey: "floatMeetingOrigin")
-        }
-        if let saved = UserDefaults.standard.string(forKey: "floatMeetingOrigin") {
-            panel.setFrameOrigin(NSPointFromString(saved))
-        } else if let screen = NSScreen.main {
-            panel.setFrameOrigin(NSPoint(x: screen.visibleFrame.maxX - 190, y: screen.visibleFrame.maxY - 52))
+        pill.onDragBegan = { [weak self] in self?.beginDrag() }
+        pill.onDragged = { [weak self] dx, dy in self?.drag(dx: dx, dy: dy) }
+        pill.onDragEnded = { [weak self] in self?.endDrag() }
+        NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.layout(animated: false) }
         }
         render()
     }
 
     func setVisible(_ visible: Bool) {
         if visible {
-            ensureOnScreen()
+            layout(animated: false)
             panel.orderFrontRegardless()
             tick = tick ?? Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.poll() }
+            }
+            if monitors.isEmpty {
+                // Gerak mouse global tidak butuh izin Aksesibilitas (hanya ketikan yang butuh).
+                let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged]
+                if let g = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] _ in
+                    MainActor.assumeIsolated { self?.mouseMoved() }
+                }) { monitors.append(g) }
+                if let l = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { [weak self] event in
+                    MainActor.assumeIsolated { self?.mouseMoved() }
+                    return event
+                }) { monitors.append(l) }
             }
             poll()
         } else {
             panel.orderOut(nil)
             tick?.invalidate()
             tick = nil
+            monitors.forEach(NSEvent.removeMonitor)
+            monitors = []
         }
     }
 
     func set(_ state: State) {
         self.state = state
         render()
-        if case .recording = state, panel.isVisible {
-            helpPanel.setFrameOrigin(NSPoint(x: panel.frame.minX, y: panel.frame.minY - 38))
-            if helpPanel.parent == nil { panel.addChildWindow(helpPanel, ordered: .above) }
+        updateHelp()
+    }
+
+    // MARK: - Tepi layar
+
+    func frame(expanded full: Bool) -> NSRect {
+        guard let screen = Self.homeScreen() else { return panel.frame }
+        let width = pill.fittingWidth
+        let shown = full ? width : max(34, (width * (1 - Self.hiddenFraction)).rounded())
+        let band = Self.band(on: screen)
+        let fraction = CGFloat(min(max(Self.heightFraction, 0), 1))
+        let y = (band.lowerBound + fraction * (band.upperBound - band.lowerBound)).rounded()
+        let v = screen.visibleFrame
+        let x = Self.side == .right ? v.maxX - shown : v.minX
+        return NSRect(x: x, y: y, width: shown, height: Self.height)
+    }
+
+    /// Tempelkan panel ke tepi sesuai sisi, tinggi, dan keadaan keluar/sembunyi.
+    func layout(animated: Bool) {
+        guard !dragging else { return }
+        let target = frame(expanded: expanded)
+        let width = pill.fittingWidth
+        pill.mirrored = Self.side == .left
+        // Kanan: bagian kiri tombol (ikon) yang terlihat. Kiri: tombol dicerminkan, bagian kanan (ikon) yang terlihat.
+        pill.frame = NSRect(x: Self.side == .right ? 0 : target.width - width, y: 0, width: width, height: Self.height)
+        if animated {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.16
+                panel.animator().setFrame(target, display: true)
+            }
         } else {
+            panel.setFrame(target, display: true)
+        }
+        updateHelp()
+    }
+
+    func setExpanded(_ value: Bool, animated: Bool = true) {
+        collapseWork?.cancel()
+        guard value != expanded else { return }
+        expanded = value
+        layout(animated: animated)
+    }
+
+    /// Mode uji mematikan reaksi kursor supaya gerakan mouse pemakai tidak mengubah hasil.
+    var hoverEnabled = true
+
+    static func isDrag(from a: NSPoint, to b: NSPoint) -> Bool { Pill.isDrag(from: a, to: b) }
+    var level: NSWindow.Level { panel.level }
+    var behavior: NSWindow.CollectionBehavior { panel.collectionBehavior }
+
+    private func mouseMoved() {
+        guard hoverEnabled, panel.isVisible, !dragging, !menuOpen else { return }
+        let p = NSEvent.mouseLocation
+        var zone = panel.frame.insetBy(dx: -Self.nearDistance, dy: -Self.nearDistance / 2)
+        if helpPanel.isVisible { zone = zone.union(helpPanel.frame.insetBy(dx: -8, dy: -8)) }
+        if zone.contains(p) {
+            setExpanded(true)
+        } else if expanded, collapseWork == nil || collapseWork!.isCancelled {
+            let work = DispatchWorkItem { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, !self.dragging, !self.menuOpen else { return }
+                    self.collapseWork = nil
+                    self.setExpanded(false)
+                }
+            }
+            collapseWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
+        }
+    }
+
+    private func beginDrag() {
+        collapseWork?.cancel()
+        if !expanded { expanded = true; layout(animated: false) }
+        dragging = true
+        helpPanel.orderOut(nil)
+    }
+
+    private func drag(dx: CGFloat, dy: CGFloat) {
+        panel.setFrameOrigin(NSPoint(x: panel.frame.minX + dx, y: panel.frame.minY + dy))
+    }
+
+    /// Dilepas: tempel ke tepi terdekat (kiri/kanan) layar MacBook, tinggi dijepit ke pita yang boleh.
+    func endDrag() {
+        dragging = false
+        guard let screen = Self.homeScreen() else { return }
+        let f = panel.frame
+        Self.side = f.midX < screen.frame.midX ? .left : .right
+        let band = Self.band(on: screen)
+        let y = min(max(f.minY, band.lowerBound), band.upperBound)
+        Self.heightFraction = Double((y - band.lowerBound) / max(1, band.upperBound - band.lowerBound))
+        layout(animated: true)
+    }
+
+    /// Untuk uji: seret panel ke titik tertentu lalu lepas.
+    func simulateDrag(to origin: NSPoint) {
+        beginDrag()
+        drag(dx: origin.x - panel.frame.minX, dy: origin.y - panel.frame.minY)
+        endDrag()
+    }
+
+    var panelFrame: NSRect { panel.frame }
+
+    /// Bantu jawab: di bawah tombol, menempel di tepi yang sama, hanya saat tombol keluar penuh.
+    private func updateHelp() {
+        guard case .recording = state, panel.isVisible, expanded, !dragging, let screen = Self.homeScreen() else {
             panel.removeChildWindow(helpPanel)
             helpPanel.orderOut(nil)
+            return
         }
+        let v = screen.visibleFrame
+        let w = helpPanel.frame.width
+        let main = frame(expanded: true)
+        let y = main.minY - 38 < v.minY ? main.maxY + 6 : main.minY - 38
+        helpPanel.setFrameOrigin(NSPoint(x: Self.side == .right ? v.maxX - w : v.minX, y: y))
+        if helpPanel.parent == nil { panel.addChildWindow(helpPanel, ordered: .above) }
+        helpPanel.orderFrontRegardless()
     }
 
     /// Tiap detik: perbarui timer, dan tiap 2 detik cek apakah meeting jalan.
@@ -187,7 +377,7 @@ final class MeetingFloat {
             pill.show(meetingOn ? saved ?? "Record Voice Now" : "Record Voice Now", symbol: "mic.fill", dropdown: true,
                       fill: NSColor(white: 0.12, alpha: 0.92), alert: meetingOn ? .systemOrange : nil,
                       tip: meetingOn ? "Discord/Meet sedang memakai mic tapi belum direkam — klik untuk mulai (⌘⇧0)"
-                                     : "Klik untuk mulai rekam meeting (⌘⇧0). Geser untuk pindah posisi.")
+                                     : "Klik untuk mulai rekam meeting (⌘⇧0). Seret naik-turun untuk pindah.")
         case .recording(let start):
             let s = Int(Date().timeIntervalSince(start))
             let time = s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
@@ -200,12 +390,8 @@ final class MeetingFloat {
             pill.show(text, symbol: "waveform", fill: NSColor(white: 0.12, alpha: 0.92), alert: nil,
                       tip: "Sedang memproses meeting")
         }
-        let width = pill.fittingWidth
-        if abs(panel.frame.width - width) > 0.5 {
-            var frame = panel.frame
-            frame.size.width = width
-            panel.setFrame(frame, display: true)
-        }
+        // Lebar teks berubah (timer, status) → potongan yang terlihat ikut disesuaikan.
+        if !dragging, abs(pill.frame.width - pill.fittingWidth) > 0.5 { layout(animated: false) }
     }
 
     /// Untuk `--float-snapshot <folder>`: render tiap status ke PNG (tanpa izin rekam layar).
@@ -219,7 +405,7 @@ final class MeetingFloat {
             prerollSeconds = { on ? 200 : nil }
             set(state)
             pill.layer?.removeAnimation(forKey: "pulse")
-            pill.frame = NSRect(x: 0, y: 0, width: pill.fittingWidth, height: 32)
+            pill.frame = NSRect(x: 0, y: 0, width: pill.fittingWidth, height: Self.height)
             pill.layoutSubtreeIfNeeded()
             guard let rep = pill.bitmapImageRepForCachingDisplay(in: pill.bounds) else { continue }
             pill.cacheDisplay(in: pill.bounds, to: rep)
@@ -247,14 +433,11 @@ final class MeetingFloat {
         screen.toolTip = "Tampilan utama ikut direkam ke layar.mp4 + gambar kunci untuk rangkuman"
         menu.addItem(screen)
         menuTarget.onPick = { [weak self] seconds in self?.onPrerollChange(seconds) }
-        menu.popUp(positioning: nil, at: NSPoint(x: pill.bounds.maxX - 170, y: pill.bounds.minY - 4), in: pill)
-    }
-
-    private func ensureOnScreen() {
-        let frame = panel.frame
-        if !NSScreen.screens.contains(where: { $0.visibleFrame.intersects(frame) }), let screen = NSScreen.main {
-            panel.setFrameOrigin(NSPoint(x: screen.visibleFrame.maxX - 190, y: screen.visibleFrame.maxY - 52))
-        }
+        menuOpen = true
+        let x = pill.mirrored ? pill.bounds.minX : pill.bounds.maxX - 170
+        menu.popUp(positioning: nil, at: NSPoint(x: x, y: pill.bounds.minY - 4), in: pill)
+        menuOpen = false
+        mouseMoved()
     }
 }
 
@@ -264,18 +447,34 @@ private final class MenuTarget: NSObject {
     @objc func toggleScreen(_ sender: NSMenuItem) { Meeting.recordScreen.toggle() }
 }
 
-/// Isi tombol: ikon + teks di kapsul. Klik = aksi, seret = pindah.
+/// Isi tombol: ikon + teks di kapsul. Klik = aksi, seret (> ambang) = pindah.
 private final class Pill: NSView {
+    /// Gerakan kurang dari ini masih dianggap klik.
+    static let dragThreshold: CGFloat = 5
+    static func isDrag(from a: NSPoint, to b: NSPoint) -> Bool { hypot(b.x - a.x, b.y - a.y) >= dragThreshold }
+
     var onClick: () -> Void = {}
-    var onMoved: () -> Void = {}
     var onMenu: () -> Void = {}
+    var onDragBegan: () -> Void = {}
+    var onDragged: (CGFloat, CGFloat) -> Void = { _, _ in }
+    var onDragEnded: () -> Void = {}
+    /// Ditempel di tepi kiri: ikon di kanan, panah di kiri (bagian yang terlihat tetap ikon).
+    var mirrored = false {
+        didSet {
+            guard mirrored != oldValue else { return }
+            NSLayoutConstraint.deactivate(mirrored ? normal : mirroredSet)
+            NSLayoutConstraint.activate(mirrored ? mirroredSet : normal)
+        }
+    }
     private let chevron = NSImageView()
     private var dropdown = false
     private let icon = NSImageView()
     private let label = NSTextField(labelWithString: "")
-    private let glow = CALayer()
-    private var dragStart: NSPoint?
+    private var mouseStart: NSPoint?
+    private var last: NSPoint?
     private var dragged = false
+    private var normal: [NSLayoutConstraint] = []
+    private var mirroredSet: [NSLayoutConstraint] = []
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -285,19 +484,26 @@ private final class Pill: NSView {
         icon.contentTintColor = .white
         label.font = .monospacedDigitSystemFont(ofSize: 12.5, weight: .semibold)
         label.textColor = .white
-        chevron.image = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: "Pilih durasi Pre-Record")?
+        chevron.image = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: "Opsi rekam meeting")?
             .withSymbolConfiguration(.init(pointSize: 11, weight: .bold))
         chevron.contentTintColor = NSColor(white: 1, alpha: 0.75)
         for v in [icon, label, chevron] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             addSubview(v)
         }
-        NSLayoutConstraint.activate([
+        normal = [
             icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
-            icon.centerYAnchor.constraint(equalTo: centerYAnchor),
             label.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 6),
-            label.centerYAnchor.constraint(equalTo: centerYAnchor),
             chevron.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -11),
+        ]
+        mirroredSet = [
+            icon.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            label.trailingAnchor.constraint(equalTo: icon.leadingAnchor, constant: -6),
+            chevron.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 11),
+        ]
+        NSLayoutConstraint.activate(normal + [
+            icon.centerYAnchor.constraint(equalTo: centerYAnchor),
+            label.centerYAnchor.constraint(equalTo: centerYAnchor),
             chevron.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
     }
@@ -335,28 +541,36 @@ private final class Pill: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func mouseDown(with event: NSEvent) {
-        dragStart = NSEvent.mouseLocation
+        mouseStart = NSEvent.mouseLocation
+        last = mouseStart
         dragged = false
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard let start = dragStart, let window else { return }
+        guard let start = mouseStart, let prev = last else { return }
         let now = NSEvent.mouseLocation
-        if !dragged, hypot(now.x - start.x, now.y - start.y) < 3 { return }
-        dragged = true
-        window.setFrameOrigin(NSPoint(x: window.frame.origin.x + now.x - start.x,
-                                      y: window.frame.origin.y + now.y - start.y))
-        dragStart = now
+        if !dragged {
+            guard Self.isDrag(from: start, to: now) else { return }
+            dragged = true
+            onDragBegan()
+            onDragged(now.x - start.x, now.y - start.y)
+        } else {
+            onDragged(now.x - prev.x, now.y - prev.y)
+        }
+        last = now
     }
 
     override func mouseUp(with event: NSEvent) {
+        let x = convert(event.locationInWindow, from: nil).x
         if dragged {
-            onMoved()
-        } else if dropdown, convert(event.locationInWindow, from: nil).x > bounds.maxX - 30 {
+            onDragEnded()
+        } else if dropdown, mirrored ? x < bounds.minX + 30 : x > bounds.maxX - 30 {
             onMenu()
         } else {
             onClick()
         }
-        dragStart = nil
+        mouseStart = nil
+        last = nil
+        dragged = false
     }
 }
