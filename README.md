@@ -63,7 +63,11 @@ Saat merekam meeting, klik **Bantu jawab** di bawah tombol melayang atau tekan �
 Pilih 1, 5, atau 10 menit (atau Mati) dari panah di tombol melayang. Selama meeting terdeteksi, suara disimpan di memori, bukan file. Saat **Record Voice Now** ditekan, durasi itu ikut masuk ke awal rekaman. Kalau tidak direkam, suaranya dibuang.
 
 ### Tombol melayang + pengingat
-Kapsul kecil selalu di atas layar (geser untuk pindah, posisi diingat; matikan lewat menu → Tombol meeting melayang).
+Kapsul kecil menempel di tepi kanan (atau kiri) layar MacBook, ±60% tersembunyi di luar tepi; dekatkan kursor dan tombol keluar penuh. Selalu di atas jendela lain, ikut di semua Spaces dan layar penuh (matikan lewat menu → Tombol meeting melayang).
+- **Seret** naik-turun sepanjang tepi; gerakan < 5 pt tetap dihitung klik. Dilepas jauh dari tepi → menempel lagi ke tepi terdekat (kiri/kanan). Sisi + tinggi diingat.
+- Tidak naik ke pita atas layar (±56 pt di bawah menu bar), jadi tidak menutupi tombol merah-kuning-hijau jendela yang dimaksimalkan; tidak turun ke Dock.
+- Monitor eksternal dicabut/dipasang → tetap di layar MacBook dan dijepit ke dalam batas layar. Laptop tertutup → layar utama.
+- Uji: `open -n -W build/Jepret.app --args --float-dock-test <folder>` (posisi uji sendiri, pengaturan tidak disentuh) → `tes-tepi.txt` + potongan screenshot.
 - **Record Voice Now** — klik untuk mulai.
 - **Record Voice Now · 3:20** (garis oranye berkedip) — Discord/browser (Meet)/Zoom/Teams sedang memakai mic + speaker tapi belum direkam.
 - **12:34** merah — sedang merekam, klik untuk stop & rangkum.

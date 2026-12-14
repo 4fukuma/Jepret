@@ -35,4 +35,18 @@ enum Capturer {
         if shots.isEmpty { throw CaptureError.noDisplays }
         return shots
     }
+
+    /// Satu layar, termasuk jendela Jepret sendiri (untuk uji tombol melayang).
+    @MainActor
+    static func capture(screen: NSScreen) async throws -> CGImage {
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber,
+              let display = content.displays.first(where: { $0.displayID == number.uint32Value })
+        else { throw CaptureError.noDisplays }
+        let config = SCStreamConfiguration()
+        config.width = Int(screen.frame.width * screen.backingScaleFactor)
+        config.height = Int(screen.frame.height * screen.backingScaleFactor)
+        config.showsCursor = false
+        return try await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(display: display, excludingWindows: []), configuration: config)
+    }
 }
