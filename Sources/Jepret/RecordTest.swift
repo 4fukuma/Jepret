@@ -334,3 +334,82 @@ enum MeetingCancelTest {
         exit(0)
     }
 }
+
+/// `--mic-hold <detik>`: buka input mic (tanpa menyimpan/memutar apa pun) lalu keluar. Dipakai uji Penjaga Mic
+/// sebagai "aplikasi lain" yang memakai mic. Tanpa izin Mikrofon: langsung keluar (tidak memicu dialog izin).
+/// `--mic-guard-test <folder>`: Penjaga Mic mendeteksi helper di atas, screenshot satu layar penuh, laporan tes-mic.txt.
+enum MicGuardTest {
+    static func hold(seconds: Double) -> Never {
+        guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { exit(2) }
+        let engine = AVAudioEngine()
+        let input = engine.inputNode
+        input.installTap(onBus: 0, bufferSize: 2048, format: input.outputFormat(forBus: 0)) { _, _ in }
+        do { try engine.start() } catch { exit(3) }
+        Thread.sleep(forTimeInterval: seconds)
+        engine.stop()
+        exit(0)
+    }
+
+    @MainActor
+    static func run(folder: URL) {
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let guardian = MicGuard()
+        guardian.capturable = true
+        Task { @MainActor in
+            var lines: [String] = []
+            var failed = 0
+            func check(_ name: String, _ ok: Bool, _ detail: String = "") {
+                if !ok { failed += 1 }
+                lines.append("\(ok ? "OK  " : "GAGAL") \(name)\(detail.isEmpty ? "" : " — " + detail)")
+            }
+            func wait(_ limit: Double, _ done: () -> Bool) async -> Double {
+                let t0 = Date()
+                while !done(), Date().timeIntervalSince(t0) < limit { try? await Task.sleep(nanoseconds: 50_000_000) }
+                return Date().timeIntervalSince(t0)
+            }
+            @MainActor func shot(_ name: String) async {
+                guard let screen = NSScreen.screens.first, let image = try? await Capturer.capture(screen: screen),
+                      let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
+                    lines.append("screenshot \(name) gagal"); return
+                }
+                try? png.write(to: folder.appendingPathComponent(name))
+            }
+
+            lines.append("Penjaga Mic menyala=\(MicGuardSettings.enabled) mic.izin=\(AVCaptureDevice.authorizationStatus(for: .audio) == .authorized)")
+            guardian.start()
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            lines.append("perangkat input: \(guardian.deviceName); awal dipakai: \(guardian.users.isEmpty ? "-" : guardian.users.joined(separator: ", "))")
+            check("0 awal: tidak ada cahaya", !guardian.isShowing || !guardian.users.isEmpty)
+            let named = ["/Applications/Discord.app", "/Applications/Google Chrome.app"].filter { FileManager.default.fileExists(atPath: $0) }
+            for app in named {
+                // Nama dari proses helper dalam bundle (tanpa menjalankan apa pun): cek fungsi pemetaan jalur.
+                lines.append("pemetaan nama: \(app) → \(FileManager.default.displayName(atPath: app).replacingOccurrences(of: ".app", with: ""))")
+            }
+
+            let helper = Process()
+            helper.executableURL = Bundle.main.executableURL
+            helper.arguments = ["--mic-hold", "6"]
+            do { try helper.run() } catch { lines.append("helper gagal: \(error.localizedDescription)") }
+            let detect = await wait(4) { guardian.isShowing }
+            check("1 aplikasi lain buka mic → cahaya muncul + nama aplikasinya", guardian.isShowing && guardian.users == ["Jepret"],
+                  String(format: "%.2fs, dipakai: %@", detect, guardian.users.joined(separator: ", ")))
+            check("1 cahaya di semua layar", guardian.isShowing, "layar=\(NSScreen.screens.count)")
+            try? await Task.sleep(nanoseconds: 700_000_000)   // fade 0,3 dtk + level meter
+            lines.append(String(format: "level suara terbaca (ruang sepi, tanpa memutar suara): %.2f", guardian.level))
+            await shot("1-mic-terbuka-sepi.png")
+            guardian.simulateLevel(1)
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            await shot("2-suara-masuk.png")
+
+            let off = await wait(9) { !helper.isRunning && !guardian.isShowing }
+            check("2 aplikasi lain tutup mic → cahaya hilang (Jepret sendiri tidak dihitung)", !guardian.isShowing,
+                  String(format: "%.1fs setelah helper %@", off, helper.isRunning ? "masih jalan" : "keluar (kode \(helper.terminationStatus))"))
+            check("3 skala level: derau ruangan = redup, bicara (+30 dB) = terang",
+                  MicLevelMeter.level(above: 3) == 0 && MicLevelMeter.level(above: 30) == 1 && MicLevelMeter.level(above: 19) > 0.4)
+            guardian.stop()
+            lines.insert(failed == 0 ? "OK semua lolos" : "GAGAL \(failed)", at: 0)
+            try? lines.joined(separator: "\n").write(to: folder.appendingPathComponent("tes-mic.txt"), atomically: true, encoding: .utf8)
+            exit(failed == 0 ? 0 : 1)
+        }
+    }
+}

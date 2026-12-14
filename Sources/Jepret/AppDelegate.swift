@@ -16,6 +16,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let meetingFloat = MeetingFloat()
     private var floatItem: NSMenuItem!
     private var screenItem: NSMenuItem!
+    private let micGuard = MicGuard()
+    private let micMenu = NSMenu()
     private let helpPanel = HelpPanel()
     private var helpHotKey: HotKey?
     private var helpBusy = false
@@ -54,6 +56,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             item.target = self
             menu.addItem(item)
         }
+        let mic = NSMenuItem(title: "Penjaga Mic", action: nil, keyEquivalent: "")
+        mic.submenu = micMenu
+        menu.addItem(mic)
         floatItem = NSMenuItem(title: "Tombol meeting melayang", action: #selector(toggleFloat), keyEquivalent: "")
         floatItem.target = self
         menu.addItem(floatItem)
@@ -95,6 +100,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.meeting.standbySince.map { min(Int(Date().timeIntervalSince($0)), Int(Meeting.prerollSeconds)) }
         }
         meetingFloat.setVisible(MeetingFloat.enabled)
+        micGuard.selfRecording = { [weak self] in
+            guard let self else { return false }
+            return self.meeting.isRecording || self.capture.recorder.isRecording
+        }
+        micGuard.onChange = { [weak self] in self?.buildMicMenu() }
+        if MicGuardSettings.enabled { micGuard.start() }
+        buildMicMenu()
         NSLog("Jepret: status item=%@ hotkey ⌘9 terdaftar=%@ izin rekam layar=%@",
               statusItem.button == nil ? "gagal" : "ok",
               hotKey?.registered == true ? "ya" : "tidak",
@@ -115,7 +127,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
         floatItem.state = MeetingFloat.enabled ? .on : .off
         screenItem.state = Meeting.recordScreen ? .on : .off
+        buildMicMenu()
     }
+
+    // MARK: - Penjaga Mic
+
+    private func buildMicMenu() {
+        micMenu.removeAllItems()
+        func item(_ title: String, _ on: Bool, _ action: Selector, tag: Int = 0) {
+            let i = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            i.target = self
+            i.tag = tag
+            i.state = on ? .on : .off
+            micMenu.addItem(i)
+        }
+        let status = NSMenuItem(title: micGuard.isActive ? "Mic dipakai: \(micGuard.users.joined(separator: ", "))"
+                                                         : "Mic tidak dipakai aplikasi lain", action: nil, keyEquivalent: "")
+        status.isEnabled = false
+        micMenu.addItem(status)
+        let device = NSMenuItem(title: "Perangkat: \(micGuard.deviceName)", action: nil, keyEquivalent: "")
+        device.isEnabled = false
+        micMenu.addItem(device)
+        micMenu.addItem(.separator())
+        item("Nyala (cahaya di tepi layar saat mic aktif)", MicGuardSettings.enabled, #selector(toggleMicGuard))
+        micMenu.addItem(.separator())
+        for (i, t) in MicGuardSettings.Thickness.allCases.enumerated() {
+            item(t.label, MicGuardSettings.thickness == t, #selector(pickMicThickness(_:)), tag: i)
+        }
+        micMenu.addItem(.separator())
+        for (i, t) in MicGuardSettings.Tint.allCases.enumerated() {
+            item(t.label, MicGuardSettings.tint == t, #selector(pickMicTint(_:)), tag: i)
+        }
+        micMenu.addItem(.separator())
+        item("Sembunyikan saat Jepret sendiri merekam", MicGuardSettings.hideWhileSelfRecording, #selector(toggleMicHideSelf))
+    }
+
+    @objc private func toggleMicGuard() { MicGuardSettings.enabled.toggle(); micGuard.settingsChanged(); buildMicMenu() }
+    @objc private func pickMicThickness(_ sender: NSMenuItem) {
+        MicGuardSettings.thickness = MicGuardSettings.Thickness.allCases[sender.tag]; micGuard.settingsChanged(); buildMicMenu()
+    }
+    @objc private func pickMicTint(_ sender: NSMenuItem) {
+        MicGuardSettings.tint = MicGuardSettings.Tint.allCases[sender.tag]; micGuard.settingsChanged(); buildMicMenu()
+    }
+    @objc private func toggleMicHideSelf() { MicGuardSettings.hideWhileSelfRecording.toggle(); micGuard.refresh(); buildMicMenu() }
 
     @objc private func toggleMeetingScreen() { Meeting.recordScreen.toggle() }
 
@@ -147,6 +201,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// Saat merekam: ikon merah + timer, dan klik ikon = berhenti.
     private func recordingChanged(_ recording: Bool) {
+        micGuard.refresh()
         if recording {
             showRecording(symbol: "record.circle.fill", tip: "Klik untuk berhenti merekam (⌘⇧9)",
                           stop: #selector(stopRecord)) { [weak self] in self?.capture.recorder.startedAt }
@@ -201,6 +256,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 showRecording(symbol: "mic.circle.fill", tip: "Merekam \(what) — klik untuk berhenti & rangkum (⌘⇧0)",
                               stop: #selector(stopMeeting)) { [weak self] in self?.meeting.startedAt }
                 meetingFloat.set(.recording(meeting.startedAt ?? Date()))
+                micGuard.refresh()
                 // ⌘⇧8 hanya terdaftar selama merekam supaya tidak mengganggu aplikasi lain.
                 helpHotKey = HotKey(keyCode: UInt32(kVK_ANSI_8), modifiers: UInt32(cmdKey | shiftKey)) { [weak self] in
                     self?.helpMeeting()
@@ -223,6 +279,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Task { @MainActor in
             guard let folder = await meeting.stop() else { showIdle(); meetingFloat.set(.idle); return }
             showIdle()
+            micGuard.refresh()
             processMeeting(folder)
             updateStandby()
         }
@@ -249,6 +306,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             showIdle()
             meetingFloat.set(.idle)
+            micGuard.refresh()
             updateStandby()
         }
     }
