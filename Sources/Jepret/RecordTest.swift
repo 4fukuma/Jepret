@@ -79,10 +79,12 @@ enum RecordTest {
     }
 }
 
-/// `open -n -W Jepret.app --args --meeting-screen-test <folder> <detik> [slide|gerak] [detik-siaga]`
-/// Rekam meeting (suara Mac saja, tanpa mic, tanpa memutar suara) + layar penuh dengan jendela uji
-/// di depan, lalu tulis ringkasan ke <folder>/tes-layar.txt.
+/// `open -n -W Jepret.app --args --meeting-screen-test <folder> <detik> [slide|gerak] [detik-siaga] [cabut]`
+/// Rekam meeting (suara Mac saja, tanpa mic, tanpa memutar suara) + semua layar dengan jendela uji
+/// di depan tiap layar, lalu tulis ringkasan per layar ke <folder>/tes-layar.txt.
 /// slide = ganti slide tiap 3 detik (uji gambar kunci "layar berubah"), gerak = teks bergulir terus (ukuran terburuk).
+/// cabut = di tengah rekaman, stream layar terakhir dihentikan (meniru monitor dicabut).
+/// Sesudahnya: uji pilih gambar untuk Claude + rangkuman.html dari rangkuman.md contoh (tanpa panggil API).
 enum MeetingScreenTest {
     static let slides = [
         ("Omzet November", "Rp 120.000.000 · naik 18% dari Oktober", NSColor(red: 0.05, green: 0.42, blue: 0.36, alpha: 1)),
@@ -92,21 +94,38 @@ enum MeetingScreenTest {
     ]
 
     @MainActor
-    static func run(folder: URL, seconds: Double, moving: Bool, standby: Double) {
+    static func run(folder: URL, seconds: Double, moving: Bool, standby: Double, unplug: Bool = false) {
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        guard let screen = NSScreen.screens.first else { exit(1) }
-        let window = NSWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
-        window.level = .statusBar
-        let slide = SlideView(frame: NSRect(origin: .zero, size: screen.frame.size))
-        let mover = RecordTest.MovingView(frame: NSRect(origin: .zero, size: screen.frame.size))
-        window.contentView = moving ? mover : slide
-        window.orderFrontRegardless()
+        let displays = Array(NSScreen.screens.prefix(Meeting.maxScreens))
+        guard !displays.isEmpty else { exit(1) }
+        // Satu jendela uji per layar; slide tiap layar digeser supaya isinya beda.
+        var windows: [NSWindow] = []
+        var slideViews: [SlideView] = []
+        var movers: [RecordTest.MovingView] = []
+        for (i, screen) in displays.enumerated() {
+            let window = NSWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
+            window.level = .statusBar
+            let slide = SlideView(frame: NSRect(origin: .zero, size: screen.frame.size))
+            slide.shift = i
+            slide.index = i % slides.count
+            slide.screenName = "Layar \(i + 1)"
+            let mover = RecordTest.MovingView(frame: NSRect(origin: .zero, size: screen.frame.size))
+            window.contentView = moving ? mover : slide
+            window.setFrame(screen.frame, display: true)
+            window.orderFrontRegardless()
+            windows.append(window)
+            slideViews.append(slide)
+            movers.append(mover)
+        }
         let began = Date()
         let timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { _ in
             MainActor.assumeIsolated {
-                if moving { mover.tick += 1; mover.needsDisplay = true; return }
-                let i = Int(Date().timeIntervalSince(began) / 3) % slides.count
-                if i != slide.index { slide.index = i; slide.needsDisplay = true }
+                if moving { for m in movers { m.tick += 1; m.needsDisplay = true }; return }
+                let step = Int(Date().timeIntervalSince(began) / 3)
+                for v in slideViews {
+                    let i = (step + v.shift) % slides.count
+                    if i != v.index { v.index = i; v.needsDisplay = true }
+                }
             }
         }
 
@@ -122,36 +141,48 @@ enum MeetingScreenTest {
                     try await Task.sleep(nanoseconds: UInt64(standby * 1e9))
                 }
                 try await rec.start(folder: folder, useMic: false, recordScreen: true, screenExcludesSelf: false)
-                if let e = rec.screenError { throw e }
-                try await Task.sleep(nanoseconds: UInt64(seconds * 1e9))
+                lines.append("layar tersambung=\(displays.count) direkam=\(rec.screenLabels.count): \(rec.screenLabels.joined(separator: ", "))")
+                for e in rec.screenErrors { lines.append("GAGAL mulai \(e)") }
+                guard rec.screenRecording else { throw rec.screenError ?? CaptureError.noDisplays }
+                if unplug, displays.count > 1 {
+                    try await Task.sleep(nanoseconds: UInt64(seconds / 2 * 1e9))
+                    await rec.simulateScreenLoss(index: displays.count)
+                    lines.append(String(format: "tiru cabut: layar %d dihentikan di detik %.1f", displays.count, seconds / 2))
+                    try await Task.sleep(nanoseconds: UInt64(seconds / 2 * 1e9))
+                } else {
+                    try await Task.sleep(nanoseconds: UInt64(seconds * 1e9))
+                }
                 _ = await rec.stop()
                 timer.invalidate()
-                window.orderOut(nil)
+                windows.forEach { $0.orderOut(nil) }
 
-                let video = folder.appendingPathComponent(Meeting.screenFile)
-                let bytes = (try FileManager.default.attributesOfItem(atPath: video.path)[.size] as? NSNumber)?.doubleValue ?? 0
-                let asset = AVURLAsset(url: video)
-                let duration = try await asset.load(.duration).seconds
-                let track = try await asset.loadTracks(withMediaType: .video).first
-                let size = try await track?.load(.naturalSize) ?? .zero
-                let codec = (try await track?.load(.formatDescriptions).first).map { CMFormatDescriptionGetMediaSubType($0) } ?? 0
-                let fourcc = String(bytes: withUnsafeBytes(of: codec.bigEndian) { Array($0) }, encoding: .ascii) ?? "?"
-                let mb = bytes / 1_048_576
-                lines.append(String(format: "OK layar.mp4 %@ %.0fx%.0f durasi=%.1fs ukuran=%.2fMB => %.1f MB/menit",
-                                    fourcc, size.width, size.height, duration, mb, mb / max(duration, 0.1) * 60))
-                let info = ScreenInfo.load(folder: folder)
-                lines.append(String(format: "suara mulai %.2fs sebelum layar (pre-record %.0fs)", info?.audioLead ?? -1, standby))
-                lines.append("gambar kunci=\(info?.frames.count ?? 0): " + (info?.frames ?? []).map { "\($0.file)@\($0.seconds)s(\($0.reason))" }.joined(separator: ", "))
-                if let first = info?.frames.first,
-                   let img = NSImage(contentsOf: folder.appendingPathComponent(Meeting.framesDir).appendingPathComponent(first.file)),
-                   let rep = img.representations.first {
-                    let kb = ((try? FileManager.default.attributesOfItem(atPath: folder.appendingPathComponent(Meeting.framesDir).appendingPathComponent(first.file).path)[.size] as? Int) ?? 0) / 1024
-                    lines.append("gambar pertama \(rep.pixelsWide)x\(rep.pixelsHigh) \(kb)KB")
+                let screens = ScreenInfo.loadAll(folder: folder)
+                lines.append("file layar=\(screens.count)")
+                for info in screens {
+                    let video = folder.appendingPathComponent(info.videoFile)
+                    let bytes = (try FileManager.default.attributesOfItem(atPath: video.path)[.size] as? NSNumber)?.doubleValue ?? 0
+                    let asset = AVURLAsset(url: video)
+                    let duration = try await asset.load(.duration).seconds
+                    let track = try await asset.loadTracks(withMediaType: .video).first
+                    let size = try await track?.load(.naturalSize) ?? .zero
+                    let codec = (try await track?.load(.formatDescriptions).first).map { CMFormatDescriptionGetMediaSubType($0) } ?? 0
+                    let fourcc = String(bytes: withUnsafeBytes(of: codec.bigEndian) { Array($0) }, encoding: .ascii) ?? "?"
+                    let mb = bytes / 1_048_576
+                    lines.append(String(format: "OK %@ [%@] %@ %.0fx%.0f durasi=%.1fs ukuran=%.2fMB => %.1f MB/menit",
+                                        info.videoFile, info.title, fourcc, size.width, size.height, duration, mb, mb / max(duration, 0.1) * 60))
+                    lines.append(String(format: "  suara mulai %.2fs sebelum layar ini (pre-record %.0fs)", info.audioLead, standby))
+                    lines.append("  \(info.framesDir)/ gambar kunci=\(info.frames.count): " + info.frames.map { "\($0.file)@\($0.seconds)s(\($0.reason))" }.joined(separator: ", "))
+                    let firstURL = info.frames.first.map { folder.appendingPathComponent(info.framesDir).appendingPathComponent($0.file) }
+                    if let firstURL, let img = NSImage(contentsOf: firstURL), let rep = img.representations.first {
+                        let kb = ((try? FileManager.default.attributesOfItem(atPath: firstURL.path)[.size] as? Int) ?? 0) / 1024
+                        lines.append("  gambar pertama \(rep.pixelsWide)x\(rep.pixelsHigh) \(kb)KB")
+                    }
                 }
                 for name in [Meeting.othersFile, Meeting.mineFile] {
                     guard let f = try? AVAudioFile(forReading: folder.appendingPathComponent(name)) else { lines.append("\(name): tidak ada"); continue }
                     lines.append(String(format: "%@: durasi=%.1fs", name, Double(f.length) / f.fileFormat.sampleRate))
                 }
+                lines += dryRun(folder: folder, screens: screens)
             } catch {
                 lines.append("ERROR \(error.localizedDescription)")
             }
@@ -160,8 +191,41 @@ enum MeetingScreenTest {
         }
     }
 
+    /// Pilih gambar untuk Claude (tanpa mengirim) + rangkuman.html dari rangkuman.md contoh yang menyebut tiap layar.
+    @MainActor
+    static func dryRun(folder: URL, screens: [ScreenInfo]) -> [String] {
+        var lines: [String] = []
+        let shots = MeetingProcessor.screenShots(folder: folder, screens: screens)
+        let perScreen = Dictionary(grouping: shots, by: { $0.screen ?? "Layar 1" }).mapValues(\.count)
+        lines.append("pilih gambar untuk Claude: \(shots.count) (maks \(Summarizer.maxShots)) per layar: "
+                     + perScreen.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ", "))
+        if let blocks = Summarizer.userContent(transcript: "-", title: "uji", duration: "-", shots: shots) as? [[String: Any]] {
+            let labels = blocks.compactMap { $0["text"] as? String }.filter { $0.hasPrefix("[") }
+            lines.append("label di prompt: " + labels.prefix(6).joined(separator: " ") + (labels.count > 6 ? " …" : ""))
+        }
+        let moments = screens.compactMap { info -> String? in
+            guard let f = info.frames.dropFirst().first ?? info.frames.first else { return nil }
+            let t = MeetingProcessor.signedClock(f.seconds + info.offset(base: screens.first?.audioLead ?? 0))
+            return "- [\(t) · Layar \(info.screen)] **Uji \(info.title):** gambar \(f.file)."
+        }
+        let md = "# Rangkuman — uji\n\n## Ringkasan\nUji dua layar.\n\n## \(MeetingPage.screenTitle)\n" + moments.joined(separator: "\n") + "\n"
+        do {
+            try md.write(to: folder.appendingPathComponent("rangkuman.md"), atomically: true, encoding: .utf8)
+            let html = try String(contentsOf: MeetingPage.write(folder: folder), encoding: .utf8)
+            let links = html.matches(of: #/href="(layar[^"#]*\.mp4#t=\d+)"/#).map { String($0.1) }
+            let imgs = html.matches(of: #/src="(layar[^"]*\.jpg)"/#).map { String($0.1) }
+            let ok = screens.allSatisfy { info in links.contains { $0.hasPrefix(info.videoFile + "#") } }
+            lines.append("\(ok ? "OK" : "GAGAL") rangkuman.html tautan=\(links.joined(separator: " ")) gambar=\(imgs.joined(separator: " "))")
+        } catch {
+            lines.append("GAGAL rangkuman.html: \(error.localizedDescription)")
+        }
+        return lines
+    }
+
     final class SlideView: NSView {
         var index = 0
+        var shift = 0
+        var screenName = ""
         override func draw(_ dirtyRect: NSRect) {
             let (title, body, color) = MeetingScreenTest.slides[index]
             color.setFill()
@@ -172,6 +236,7 @@ enum MeetingScreenTest {
             let small: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 40, weight: .medium), .foregroundColor: NSColor(white: 1, alpha: 0.9)]
             ("Slide \(index + 1): \(title)" as NSString).draw(at: NSPoint(x: 90, y: bounds.midY + 30), withAttributes: big)
             (body as NSString).draw(at: NSPoint(x: 90, y: bounds.midY - 50), withAttributes: small)
+            if !screenName.isEmpty { (screenName as NSString).draw(at: NSPoint(x: 90, y: bounds.midY - 130), withAttributes: small) }
         }
     }
 }

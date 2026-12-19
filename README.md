@@ -47,16 +47,20 @@ Cahaya tipis oranye di tepi semua layar selama ada aplikasi lain (Discord, Googl
 2. Ikon menu bar jadi mic merah + timer. Selesai meeting → klik ikon (atau ⌘⇧0 lagi).
 3. Jepret mentranskrip (Whisper lokal, Bahasa Indonesia) lalu merangkum dengan Claude → `rangkuman.md` terbuka otomatis.
 
-Hasil di `~/Documents/Jepret Meeting/Meeting <tanggal>/`: `rangkuman.md`, `transkrip.md`, `suara-peserta.m4a`, `suara-saya.m4a` (±16 MB/jam per track), dan kalau **Rekam layar juga** nyala: `layar.mp4` + folder `layar/`.
+Hasil di `~/Documents/Jepret Meeting/Meeting <tanggal>/`: `rangkuman.md`, `transkrip.md`, `suara-peserta.m4a`, `suara-saya.m4a` (±16 MB/jam per track), dan kalau **Rekam layar juga** nyala: `layar.mp4` + folder `layar/` (plus `layar-2.mp4` + `layar-2/` dst. kalau ada monitor tambahan).
 
 ### Rekam layar juga (bawaan nyala)
-Saat rekam meeting, tampilan utama (layar yang ada menu bar) ikut direkam penuh ke `layar.mp4` (Hemat, HEVC, 30fps, ukuran tampilan, tanpa suara; suara tetap di 2 track m4a). Jendela Jepret (tombol melayang, Bantu jawab) tidak ikut terekam. Matikan/nyalakan lewat menu → **Rekam layar juga**, atau klik kanan tab rekam di tepi layar; pilihan diingat.
-- **Gambar kunci** di `layar/` (JPG 1280px, ±40–200 KB): diambil saat mulai, tiap 30 detik selama layar bergerak, dan saat layar berubah besar (>6% piksel berubah warna) lalu diam lagi (≥2 detik sejak gambar sebelumnya). Nama file = detik di `layar.mp4` (`00-12-34.jpg`). Daftar + alasannya di `layar/info.json`.
-- **Rangkuman**: Claude menerima transkrip + maks. 40 gambar kunci yang paling berbeda (dipilih otomatis), lalu menambah bagian **Yang Terlihat di Layar** (momen penting + menitnya) dan memakai angka/teks di layar untuk bagian lain. ±1.400 token per gambar.
-- **Stempel waktu** di `transkrip.md` dan rangkuman = detik di `layar.mp4`. Suara pre-record sebelum layar mulai direkam ditulis negatif (`[-01:20]`).
-- `rangkuman.html` menampilkan gambar kunci per momen; klik gambar untuk memutar `layar.mp4` dari menit itu.
-- Ukuran `layar.mp4` (layar 1680×1050, terukur): layar diam/sesekali berubah ±1,6–2,8 MB/menit, slide ganti tiap 3 detik ±5 MB/menit, teks bergulir terus (terburuk) ±9,7 MB/menit.
-- Uji tanpa memutar suara: `open -n -W /Applications/Jepret.app --args --meeting-screen-test <folder> 10 slide 3` (slide ganti tiap 3 detik, 3 detik pre-record; `gerak` = teks bergulir) → ringkasan di `<folder>/tes-layar.txt`.
+Saat rekam meeting, **semua layar yang tersambung saat mulai rekam** ikut direkam penuh, masing-masing ke file sendiri (Hemat, HEVC, 30fps, ukuran tampilan, tanpa suara; suara tetap di 2 track m4a):
+- **Layar 1** = layar yang ada menu bar → `layar.mp4` + `layar/` (sama seperti dulu, jadi meeting lama tetap jalan).
+- **Layar 2, 3, …** → `layar-2.mp4` + `layar-2/`, dst. Label otomatis "Layar 1 (monitor)", "Layar 2 (MacBook)" sesuai jenis layarnya.
+- Jendela Jepret (tombol melayang, Bantu jawab) tidak ikut terekam di layar mana pun. Matikan/nyalakan lewat menu → **Rekam layar juga**, atau klik kanan tab rekam di tepi layar; pilihan diingat.
+- Satu layar gagal direkam → layar lain dan suara tetap jalan (dicatat di log). Monitor dicabut di tengah meeting → rekaman layar itu berhenti rapi di detik itu, sisanya jalan terus. Monitor yang baru dipasang setelah mulai tidak ikut direkam.
+- **Gambar kunci** di `layar/` (dan `layar-2/`, dst.; JPG 1280px, ±40–200 KB): diambil saat mulai, tiap 30 detik selama layar bergerak, dan saat layar berubah besar (>6% piksel berubah warna) lalu diam lagi (≥2 detik sejak gambar sebelumnya). Nama file = detik di video layar itu (`00-12-34.jpg`). Daftar, label layar, dan selisih waktunya di `layar/info.json` (per layar).
+- **Rangkuman**: Claude menerima transkrip + maks. 40 gambar kunci yang paling berbeda dari **semua layar** (dipilih otomatis). Separuh jatah dibagi rata per layar, separuh lagi untuk layar yang lebih sering berubah (contoh: 100 vs 15 gambar kunci → 29 + 11). Tiap gambar berlabel, mis. `[12:34 · Layar 2 (MacBook)]`. Claude menambah bagian **Yang Terlihat di Layar** (momen penting + menit + layarnya) dan memakai angka/teks di layar untuk bagian lain. ±1.400 token per gambar, jadi biaya rangkuman tidak naik walau layarnya dua.
+- **Stempel waktu** di `transkrip.md` dan rangkuman = detik di `layar.mp4`. Gambar layar lain sudah digeser ke waktu yang sama. Suara pre-record sebelum layar mulai direkam ditulis negatif (`[-01:20]`).
+- `rangkuman.html` menampilkan gambar kunci per momen dengan label layarnya; klik gambar untuk memutar video layar yang benar (`layar.mp4` atau `layar-2.mp4`) dari menit itu.
+- Ukuran per layar (layar 1680×1050, terukur): layar diam/sesekali berubah ±1,6–2,8 MB/menit, slide ganti tiap 3 detik ±5 MB/menit, teks bergulir terus (terburuk) ±9,7 MB/menit. **Dua layar ±2× ukuran** (meeting 1 jam biasa ±200–350 MB, terburuk ±1,2 GB). Disk hampir penuh → matikan "Rekam layar juga" atau hapus `layar*.mp4` meeting lama yang sudah dirangkum (gambar kunci + rangkuman tetap ada).
+- Uji tanpa memutar suara: `open -n -W /Applications/Jepret.app --args --meeting-screen-test <folder> 10 slide 3` (slide ganti tiap 3 detik di tiap layar, 3 detik pre-record; `gerak` = teks bergulir; tambah `cabut` di akhir untuk meniru monitor terakhir dicabut di tengah) → ringkasan per layar + uji pilih gambar & `rangkuman.html` (tanpa panggil Claude) di `<folder>/tes-layar.txt`.
 
 Kebutuhan sekali pasang:
 - `brew install whisper-cpp`

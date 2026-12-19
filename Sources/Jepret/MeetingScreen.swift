@@ -4,13 +4,18 @@ import AVFoundation
 import CoreImage
 import ImageIO
 
-// Rekam layar saat meeting: layar.mp4 (tampilan utama, Hemat HEVC 30fps) + gambar kunci JPG di layar/.
-// Detik di layar.mp4 = stempel waktu di transkrip.md dan di nama file gambar kunci.
+// Rekam layar saat meeting: tiap layar yang tersambung direkam sendiri (Hemat HEVC 30fps) + gambar kunci JPG.
+// Layar 1 (yang ada menu bar) = layar.mp4 + layar/ seperti dulu; layar lain = layar-2.mp4 + layar-2/, dst.
+// Detik di layar.mp4 = stempel waktu di transkrip.md. Layar lain diselaraskan lewat audioLead masing-masing.
 
 extension Meeting {
     static let screenFile = "layar.mp4"
     static let framesDir = "layar"
-    static let screenInfoFile = "layar/info.json"
+    static let maxScreens = 6
+
+    /// Layar 1 → "layar.mp4", layar 2 → "layar-2.mp4".
+    static func screenFile(_ screen: Int) -> String { screen <= 1 ? screenFile : "layar-\(screen).mp4" }
+    static func framesDir(_ screen: Int) -> String { screen <= 1 ? framesDir : "layar-\(screen)" }
 
     /// "Rekam layar juga" saat rekam meeting. Bawaan nyala.
     static var recordScreen: Bool {
@@ -26,41 +31,70 @@ struct ScreenFrame: Codable, Equatable {
     let reason: String
 }
 
-/// Isi layar/info.json.
+/// Isi layar/info.json (atau layar-2/info.json, dst).
 struct ScreenInfo: Codable {
-    /// Detik suara yang sudah terekam sebelum frame pertama layar (pre-record).
-    /// Detik di layar.mp4 = detik di file suara − audioLead.
+    /// Detik suara yang sudah terekam sebelum frame pertama layar ini (pre-record).
+    /// Detik di video layar = detik di file suara − audioLead.
     var audioLead: Double
     var frames: [ScreenFrame]
+    /// Nomor layar (1 = layar.mp4). Tidak ada di info.json meeting lama.
+    var index: Int?
+    /// Mis. "Layar 2 (MacBook)".
+    var label: String?
 
-    static func load(folder: URL) -> ScreenInfo? {
+    var screen: Int { index ?? 1 }
+    var videoFile: String { Meeting.screenFile(screen) }
+    var framesDir: String { Meeting.framesDir(screen) }
+    var title: String { label ?? "Layar \(screen)" }
+
+    /// "Layar 1 (MacBook)" / "Layar 2 (monitor)".
+    static func label(screen: Int, builtIn: Bool) -> String {
+        "Layar \(screen) (\(builtIn ? "MacBook" : "monitor"))"
+    }
+
+    /// Layar 1 saja (meeting lama hanya punya ini).
+    static func load(folder: URL) -> ScreenInfo? { load(folder: folder, screen: 1) }
+
+    /// Semua layar yang videonya ada, urut nomor.
+    static func loadAll(folder: URL) -> [ScreenInfo] {
+        (1...Meeting.maxScreens).compactMap { load(folder: folder, screen: $0) }
+    }
+
+    static func load(folder: URL, screen: Int) -> ScreenInfo? {
         let fm = FileManager.default
-        guard fm.fileExists(atPath: folder.appendingPathComponent(Meeting.screenFile).path) else { return nil }
-        if let data = try? Data(contentsOf: folder.appendingPathComponent(Meeting.screenInfoFile)),
+        guard fm.fileExists(atPath: folder.appendingPathComponent(Meeting.screenFile(screen)).path) else { return nil }
+        let dir = folder.appendingPathComponent(Meeting.framesDir(screen))
+        if let data = try? Data(contentsOf: dir.appendingPathComponent("info.json")),
            let info = try? JSONDecoder().decode(ScreenInfo.self, from: data) {
             return ScreenInfo(audioLead: info.audioLead,
-                              frames: info.frames.filter { fm.fileExists(atPath: folder.appendingPathComponent(Meeting.framesDir).appendingPathComponent($0.file).path) })
+                              frames: info.frames.filter { fm.fileExists(atPath: dir.appendingPathComponent($0.file).path) },
+                              index: screen, label: info.label)
         }
         // info.json hilang (mis. Jepret tertutup paksa): baca waktu dari nama file.
-        let names = (try? fm.contentsOfDirectory(atPath: folder.appendingPathComponent(Meeting.framesDir).path)) ?? []
+        let names = (try? fm.contentsOfDirectory(atPath: dir.path)) ?? []
         let frames = names.compactMap { name -> ScreenFrame? in
             guard let m = name.wholeMatch(of: #/(\d{2})-(\d{2})-(\d{2})\.jpg/#),
                   let h = Double(m.1), let mi = Double(m.2), let s = Double(m.3) else { return nil }
             return ScreenFrame(file: name, seconds: h * 3600 + mi * 60 + s, reason: "")
         }.sorted { $0.seconds < $1.seconds }
-        return ScreenInfo(audioLead: 0, frames: frames)
+        return ScreenInfo(audioLead: 0, frames: frames, index: screen, label: nil)
     }
 
     func write(folder: URL) throws {
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try enc.encode(self).write(to: folder.appendingPathComponent(Meeting.screenInfoFile))
+        try enc.encode(self).write(to: folder.appendingPathComponent(framesDir).appendingPathComponent("info.json"))
     }
+
+    /// Geser dari detik di video layar ini ke detik di layar.mp4 (= stempel transkrip).
+    /// `base` = audioLead layar acuan (layar 1, atau layar pertama yang ada).
+    func offset(base: Double) -> Double { audioLead - base }
 
     /// Maksimal `limit` gambar yang paling berbeda satu sama lain, urut waktu.
     func pick(folder: URL, limit: Int = 40) -> [ScreenFrame] {
         guard frames.count > limit else { return frames }
-        let dir = folder.appendingPathComponent(Meeting.framesDir)
+        guard limit > 0 else { return [] }
+        let dir = folder.appendingPathComponent(framesDir)
         let sigs = frames.map { ScreenSignature.from(jpeg: dir.appendingPathComponent($0.file)) }
         let span = max(1, (frames.last?.seconds ?? 1) - (frames.first?.seconds ?? 0))
         func distance(_ a: Int, _ b: Int) -> Double {
@@ -77,6 +111,46 @@ struct ScreenInfo: Codable {
             for i in frames.indices { nearest[i] = min(nearest[i], distance(i, next)) }
         }
         return chosen.sorted().map { frames[$0] }
+    }
+
+    /// Jatah gambar per layar dari total `limit`: separuh dibagi rata, separuh sebanding jumlah gambar kunci
+    /// (layar yang sering berubah punya lebih banyak gambar kunci). Sisa jatah layar yang gambarnya sedikit
+    /// dioper ke layar lain. Jumlah ≤ limit dan tiap layar ≤ gambarnya sendiri.
+    static func share(counts: [Int], limit: Int) -> [Int] {
+        guard !counts.isEmpty, limit > 0 else { return counts.map { _ in 0 } }
+        let total = counts.reduce(0, +)
+        guard total > limit else { return counts }
+        let even = limit / 2 / counts.count
+        var out = counts.map { min($0, even) }
+        var left = limit - out.reduce(0, +)
+        while left > 0 {
+            let room = counts.indices.map { counts[$0] - out[$0] }
+            let open = room.reduce(0, +)
+            guard open > 0 else { break }
+            var given = 0
+            for i in counts.indices where room[i] > 0 {
+                let add = min(room[i], Int((Double(left) * Double(room[i]) / Double(open)).rounded(.down)))
+                out[i] += add
+                given += add
+            }
+            if given == 0 {
+                // Pembulatan ke bawah habis: sisa 1-1 ke layar yang ruangnya paling besar.
+                guard let i = counts.indices.filter({ room[$0] > 0 }).max(by: { room[$0] < room[$1] }) else { break }
+                out[i] += 1
+                given = 1
+            }
+            left -= given
+        }
+        return out
+    }
+
+    /// Gambar untuk Claude dari semua layar, total ≤ `limit`, urut waktu di layar.mp4.
+    static func pick(_ screens: [ScreenInfo], folder: URL, limit: Int) -> [(screen: ScreenInfo, frame: ScreenFrame, time: Double)] {
+        let base = screens.first?.audioLead ?? 0
+        let quota = share(counts: screens.map(\.frames.count), limit: limit)
+        return zip(screens, quota).flatMap { screen, n in
+            screen.pick(folder: folder, limit: n).map { (screen, $0, $0.seconds + screen.offset(base: base)) }
+        }.sorted { ($0.time, $0.screen.screen) < ($1.time, $1.screen.screen) }
     }
 }
 
@@ -170,8 +244,8 @@ final class KeyframeCollector: @unchecked Sendable {
     private var frames: [ScreenFrame] = []
     private let context = CIContext(options: [.cacheIntermediates: false])
 
-    init(folder: URL) {
-        dir = folder.appendingPathComponent(Meeting.framesDir)
+    init(folder: URL, screen: Int = 1) {
+        dir = folder.appendingPathComponent(Meeting.framesDir(screen))
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     }
 

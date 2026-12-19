@@ -17,14 +17,14 @@ enum MeetingPage {
     static func write(folder: URL) throws -> URL {
         let markdown = try String(contentsOf: folder.appendingPathComponent("rangkuman.md"), encoding: .utf8)
         let url = folder.appendingPathComponent("rangkuman.html")
-        try render(markdown, folderName: folder.lastPathComponent, screen: ScreenInfo.load(folder: folder))
+        try render(markdown, folderName: folder.lastPathComponent, screens: ScreenInfo.loadAll(folder: folder))
             .write(to: url, atomically: true, encoding: .utf8)
         return url
     }
 
     static let screenTitle = "Yang Terlihat di Layar"
 
-    static func render(_ markdown: String, folderName: String, screen: ScreenInfo? = nil) -> String {
+    static func render(_ markdown: String, folderName: String, screens: [ScreenInfo] = []) -> String {
         var sections: [Section] = []
         var meta = ""
         for line in markdown.components(separatedBy: "\n") {
@@ -42,7 +42,7 @@ enum MeetingPage {
         // Yang perlu ditindaklanjuti tampil lebih dulu daripada detail pembahasan.
         let order = ["Ringkasan", "Keputusan", "Yang Harus Dikerjakan", "Poin Penting", screenTitle, "Pertanyaan Terbuka"]
         // Rangkuman lama / tanpa bagian layar tapi ada rekaman layar: tetap tampilkan galeri gambar kunci.
-        if let screen, !screen.frames.isEmpty, !sections.contains(where: { $0.title == screenTitle }) {
+        if screens.contains(where: { !$0.frames.isEmpty }), !sections.contains(where: { $0.title == screenTitle }) {
             sections.append(Section(title: screenTitle))
         }
         let shown = sections.filter { $0.title != "Angka Kunci" }.enumerated().sorted {
@@ -57,7 +57,7 @@ enum MeetingPage {
             case "Keputusan": content = plainList(section.lines, cls: "decisions")
             case "Yang Harus Dikerjakan": content = tasksHTML(section.lines)
             case "Pertanyaan Terbuka": content = plainList(section.lines, cls: "questions")
-            case screenTitle: content = screenHTML(section.lines, screen: screen)
+            case screenTitle: content = screenHTML(section.lines, screens: screens)
             default: content = pointsHTML(section.lines)
             }
             return "<section id=\"\(section.id)\">\n<h2>\(escape(section.title))</h2>\n\(content)\n</section>"
@@ -178,33 +178,49 @@ enum MeetingPage {
         """
     }
 
-    /// Momen layar: gambar kunci terdekat dengan menitnya + tautan ke detik itu di layar.mp4.
-    private static func screenHTML(_ lines: [String], screen: ScreenInfo?) -> String {
-        guard let screen, !screen.frames.isEmpty else { return pointsHTML(lines) }
-        func card(_ frame: ScreenFrame, time: String, text: String) -> String {
+    /// Momen layar: gambar kunci terdekat dengan menitnya + tautan ke detik itu di video layarnya.
+    /// Menit dari Claude = detik di layar.mp4; layar lain digeser sesuai audioLead masing-masing.
+    private static func screenHTML(_ lines: [String], screens all: [ScreenInfo]) -> String {
+        let screens = all.filter { !$0.frames.isEmpty }
+        guard let main = screens.first else { return pointsHTML(lines) }
+        let many = all.count > 1
+        let base = all.first?.audioLead ?? 0
+        func card(_ screen: ScreenInfo, _ frame: ScreenFrame, time: String, text: String) -> String {
             let at = max(0, Int(frame.seconds))
-            return "<figure class=\"shot\"><a href=\"\(Meeting.screenFile)#t=\(at)\" title=\"Putar layar.mp4 dari \(escape(time))\">"
-                + "<img src=\"\(Meeting.framesDir)/\(escape(frame.file))\" alt=\"Layar di menit \(escape(time))\" loading=\"lazy\"></a>"
-                + "<figcaption><time>\(escape(time))</time>\(text.isEmpty ? "" : " " + inline(text))</figcaption></figure>"
+            let tag = many ? "<span class=\"screen\">\(escape(screen.title))</span> " : ""
+            return "<figure class=\"shot\"><a href=\"\(screen.videoFile)#t=\(at)\" title=\"Putar \(screen.videoFile) dari \(escape(time))\">"
+                + "<img src=\"\(screen.framesDir)/\(escape(frame.file))\" alt=\"\(escape(screen.title)) di menit \(escape(time))\" loading=\"lazy\"></a>"
+                + "<figcaption><time>\(escape(time))</time>\(tag)\(text.isEmpty ? "" : " " + inline(text))</figcaption></figure>"
         }
         var cards: [String] = []
         for bullet in bullets(lines) {
-            guard let m = bullet.text.firstMatch(of: #/\[?(-?\d{1,2}:\d{2}(?::\d{2})?)\]?/#) else { continue }
+            guard let m = bullet.text.firstMatch(of: #/\[?(-?\d{1,2}:\d{2}(?::\d{2})?)(?:\s*[·•,\-–]\s*(?:Layar|layar)\s*(\d+)[^\]]*)?\]?/#) else { continue }
             let parts = m.1.split(separator: ":").compactMap { Double($0.replacingOccurrences(of: "-", with: "")) }
-            let seconds = parts.reduce(0) { $0 * 60 + $1 }
-            guard let frame = screen.frames.min(by: { abs($0.seconds - seconds) < abs($1.seconds - seconds) }) else { continue }
+            let seconds = parts.reduce(0) { $0 * 60 + $1 } * (m.1.hasPrefix("-") ? -1 : 1)
+            // Layar disebut di stempel ("[12:34 · Layar 2]") atau di teks; tanpa sebutan = layar 1 (acuan).
+            let named = m.2.flatMap { Int($0) }
+                ?? bullet.text.firstMatch(of: #/\b[Ll]ayar (\d+)\b/#).flatMap { Int($0.1) }
+            let screen = screens.first { $0.screen == named } ?? main
+            let shift = screen.offset(base: base)
+            guard let frame = screen.frames.min(by: { abs($0.seconds + shift - seconds) < abs($1.seconds + shift - seconds) }) else { continue }
             let text = bullet.text.replacingCharacters(in: m.range, with: "").trimmingCharacters(in: CharacterSet(charactersIn: " —-:"))
-            cards.append(card(frame, time: String(m.1), text: text))
+            cards.append(card(screen, frame, time: String(m.1), text: text))
         }
         if cards.isEmpty {
-            // Tanpa momen dari Claude: maksimal 8 gambar yang tersebar rata.
-            let n = min(8, screen.frames.count)
-            let step = Double(screen.frames.count - 1) / Double(max(1, n - 1))
-            cards = (0..<n).map { screen.frames[Int((Double($0) * step).rounded())] }
-                .map { card($0, time: MeetingProcessor.clock($0.seconds), text: "") }
+            // Tanpa momen dari Claude: maksimal 8 gambar yang tersebar rata, dibagi antar layar.
+            let each = max(2, 8 / screens.count)
+            for screen in screens {
+                let n = min(each, screen.frames.count)
+                let step = Double(screen.frames.count - 1) / Double(max(1, n - 1))
+                cards += (0..<n).map { screen.frames[Int((Double($0) * step).rounded())] }
+                    .map { card(screen, $0, time: MeetingProcessor.signedClock($0.seconds + screen.offset(base: base)), text: "") }
+            }
         }
+        let videos = all.map { "<a href=\"\($0.videoFile)\">\(many ? escape($0.title) + " (" + $0.videoFile + ")" : "Buka rekaman layar (" + $0.videoFile + ")")</a>" }
+            .joined(separator: " · ")
+        let total = all.reduce(0) { $0 + $1.frames.count }
         return """
-        <p class="note"><a href="\(Meeting.screenFile)">Buka rekaman layar (\(Meeting.screenFile))</a> · \(screen.frames.count) gambar kunci di folder \(Meeting.framesDir)/ · klik gambar untuk memutar dari menit itu</p>
+        <p class="note">\(videos) · \(total) gambar kunci\(many ? "" : " di folder \(Meeting.framesDir)/") · klik gambar untuk memutar dari menit itu</p>
         <div class="shots">
         \(cards.joined(separator: "\n"))
         </div>
@@ -312,10 +328,11 @@ enum MeetingPage {
     .shots { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 22px 20px; }
     .shot { margin: 0; display: grid; gap: 8px; min-width: 0; align-content: start; }
     .shot a { display: block; border-radius: 8px; overflow: hidden; border: 1px solid var(--line); background: var(--surface); }
-    .shot img { display: block; width: 100%; aspect-ratio: 16 / 10; object-fit: cover; object-position: top; }
+    .shot img { display: block; width: 100%; aspect-ratio: 16 / 10; object-fit: contain; background: #0b1412; }
     .shot a:hover img { opacity: .9; }
     .shot figcaption { font-size: 14.5px; min-width: 0; }
     .shot time { font: 500 13px var(--mono); color: var(--accent); margin-right: 4px; }
+    .shot .screen { font-size: 12px; font-weight: 600; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; margin-right: 2px; white-space: nowrap; }
     .note a { color: var(--accent); font-weight: 600; }
     @media (max-width: 760px) {
       .decisions, .cols { grid-template-columns: 1fr; }

@@ -263,7 +263,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Task { @MainActor in
             do {
                 try await meeting.start(recordScreen: Meeting.recordScreen)
-                let what = meeting.screenRecording ? "meeting + layar" : "meeting"
+                let n = meeting.screenLabels.count
+                let what = !meeting.screenRecording ? "meeting" : n > 1 ? "meeting + \(n) layar" : "meeting + layar"
                 showRecording(symbol: "mic.circle.fill", tip: "Merekam \(what) — klik untuk berhenti & rangkum (⌘⇧0)",
                               stop: #selector(stopMeeting)) { [weak self] in self?.meeting.startedAt }
                 meetingFloat.set(.recording(meeting.startedAt ?? Date()))

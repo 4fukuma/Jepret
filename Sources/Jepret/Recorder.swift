@@ -195,6 +195,16 @@ final class Recorder {
         }
     }
 
+    /// Stream putus sendiri (mis. monitor dicabut). Rekaman tetap ditutup rapi saat `stop`.
+    var lost: Bool { sink?.lostAt != nil }
+
+    /// Untuk uji: tiru monitor dicabut — stream berhenti, file belum ditutup.
+    func simulateStreamLoss() async {
+        guard let stream, let sink else { return }
+        try? await stream.stopCapture()
+        sink.streamLost()
+    }
+
     /// Hentikan dan tutup file. Mengembalikan URL MP4 yang sudah final.
     func stop() async -> URL? {
         guard let stream, let sink else { return nil }
@@ -256,6 +266,8 @@ final class RecordingSink: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
     private var sessionStarted = false
     private var lastVideoTime = CMTime.invalid
     private(set) var failed = false
+    /// Stream berhenti sendiri (mis. monitor dicabut): file ditutup di waktu ini, bukan saat tombol berhenti.
+    private(set) var lostAt: CMTime?
 
     init(url: URL, width: Int, height: Int, codec: AVVideoCodecType, bitrate: Int, fps: Int, audio: RecordAudio) throws {
         writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
@@ -330,6 +342,13 @@ final class RecordingSink: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
         NSLog("Jepret: rekaman berhenti karena error: %@", error.localizedDescription)
+        streamLost()
+    }
+
+    /// Catat waktu stream putus supaya frame terakhir tidak ditahan sampai tombol berhenti ditekan.
+    func streamLost() {
+        let now = CMClockGetTime(CMClockGetHostTimeClock())
+        queue.async { [self] in if lostAt == nil { lostAt = now } }
     }
 
     func finish() async {
@@ -342,7 +361,7 @@ final class RecordingSink: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
                     return
                 }
                 // Tahan frame terakhir sampai detik berhenti, walau layar diam di akhir.
-                let now = CMClockGetTime(CMClockGetHostTimeClock())
+                let now = lostAt ?? CMClockGetTime(CMClockGetHostTimeClock())
                 writer.endSession(atSourceTime: CMTimeMaximum(now, lastVideoTime))
                 videoInput.markAsFinished()
                 systemInput?.markAsFinished()

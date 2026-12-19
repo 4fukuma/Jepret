@@ -46,7 +46,47 @@ enum SelfTest {
         guard let data = Output.png(out, pointSize: NSSize(width: 250, height: 150)) else { return fail("PNG gagal") }
         do { try data.write(to: URL(fileURLWithPath: outputPath)) } catch { return fail("tulis gagal: \(error)") }
         print("SELFTEST OK \(out.width)x\(out.height) → \(outputPath)")
-        return sensorTest(outputBase: (outputPath as NSString).deletingPathExtension)
+        return sensorTest(outputBase: (outputPath as NSString).deletingPathExtension) && screenTest()
+    }
+
+    /// Uji rekam banyak layar tanpa merekam: jatah gambar per layar, info.json lama, dan tautan rangkuman.html.
+    static func screenTest() -> Bool {
+        let cases: [([Int], [Int])] = [
+            ([100], [40]), ([30], [30]), ([25, 10], [25, 10]),
+            ([100, 100], [20, 20]), ([100, 15], [29, 11]), ([3, 200], [3, 37]), ([60, 60, 5], [18, 17, 5]),
+        ]
+        for (counts, want) in cases {
+            let got = ScreenInfo.share(counts: counts, limit: 40)
+            guard got.reduce(0, +) <= 40, zip(got, counts).allSatisfy({ $0 <= $1 }) else { return fail("jatah \(counts) → \(got) melebihi batas") }
+            guard got == want else { return fail("jatah \(counts) → \(got), harusnya \(want)") }
+        }
+        // info.json meeting lama (tanpa index/label) tetap terbaca sebagai layar 1.
+        let old = #"{"audioLead":1.5,"frames":[{"file":"00-00-00.jpg","seconds":0,"reason":"awal"}]}"#
+        guard let info = try? JSONDecoder().decode(ScreenInfo.self, from: Data(old.utf8)),
+              info.screen == 1, info.videoFile == "layar.mp4", info.framesDir == "layar" else { return fail("info.json lama tidak terbaca") }
+
+        func frames(_ times: [Double]) -> [ScreenFrame] { times.map { ScreenFrame(file: KeyframeCollector.fileName($0), seconds: $0, reason: "") } }
+        let one = ScreenInfo(audioLead: 2, frames: frames([0, 30, 60]), index: 1, label: "Layar 1 (monitor)")
+        let two = ScreenInfo(audioLead: 2.5, frames: frames([0, 20, 40, 90]), index: 2, label: "Layar 2 (MacBook)")
+        let md = """
+        # Rangkuman
+
+        ## Yang Terlihat di Layar
+        - [00:31 · Layar 1] **Dashboard:** angka omzet.
+        - [00:40 · Layar 2] **Slide:** target Desember.
+        - [01:30] **Tanpa label:** ikut layar 1.
+        """
+        let html = MeetingPage.render(md, folderName: "Meeting 2026-12-19 jam 10.00", screens: [one, two])
+        // 00:40 di layar.mp4 = 39,5 dtk di layar-2.mp4 → gambar 00-00-40, tautan #t=40.
+        for want in ["layar.mp4#t=30", "layar-2.mp4#t=40", "layar-2/00-00-40.jpg", "layar.mp4#t=60", "Layar 2 (MacBook)", "layar-2.mp4\">"] {
+            guard html.contains(want) else { return fail("rangkuman.html dua layar tanpa '\(want)'") }
+        }
+        let single = MeetingPage.render(md, folderName: "x", screens: [one])
+        guard !single.contains("layar-2"), !single.contains("class=\"screen\""), single.contains("layar.mp4#t=30") else {
+            return fail("rangkuman.html satu layar berubah")
+        }
+        print("SELFTEST LAYAR OK jatah+info.json lama+rangkuman.html")
+        return true
     }
 
     /// Uji Sensor: gambar sintetis berisi data palsu → blur / mozaik / kotak → OCR hasil tidak boleh
