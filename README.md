@@ -21,6 +21,19 @@ Pengganti Lightshot untuk Mac Apple Silicon. Native Swift/AppKit, tanpa upload k
   - Hemat (HEVC, ukuran tampilan) ±7 MB/menit · Standar (H.264) ±14 MB/menit · Tajam (Retina penuh). Diukur dengan konten bergulir terus; layar yang diam jauh lebih kecil.
 - Menu bar → "Buka saat login" supaya otomatis jalan.
 
+## Pasang di Mac lain (dari GitHub)
+Butuh Mac Apple Silicon, macOS 14+ (rekam mic di rekam layar: macOS 15+), dan Xcode Command Line Tools (`xcode-select --install`, Swift 5.9+). Tanpa dependensi lain untuk screenshot, rekam layar, dan rekam muka.
+```bash
+git clone <url repo ini> Jepret && cd Jepret
+./scripts/build.sh                       # build + uji bawaan → build/Jepret.app
+rm -rf /Applications/Jepret.app && cp -R build/Jepret.app /Applications/ && open /Applications/Jepret.app
+```
+- Saat pertama dipakai, macOS meminta izin **Rekam Layar** (wajib), **Mikrofon** (rekam suara/meeting), dan **Kamera** (rekam muka). Izin Rekam Layar butuh buka ulang Jepret setelah diberikan.
+- Tanpa sertifikat "Jepret Local Signing", build ditandatangani ad-hoc: jalan normal, tapi izin Rekam Layar diminta ulang setiap kali build baru dipasang. Supaya tidak: buat sertifikat penandatanganan kode bernama persis `Jepret Local Signing` di Keychain Access (Certificate Assistant → Create a Certificate → Code Signing).
+- ⌘9 bentrok dengan Lightshot: tutup Lightshot dulu.
+- Rekam meeting + rangkuman butuh tambahan: `brew install whisper-cpp`, model Whisper di `~/Library/Application Support/Jepret/models/` ([ggml-large-v3-turbo-q5_0.bin](https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin) untuk transkrip, [ggml-small-q5_1.bin](https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin) untuk Bantu jawab), dan API key Anthropic sendiri (menu → Atur API key Anthropic…, disimpan di Keychain).
+- Integrasi Touchbar Claude (status mic Discord) opsional; tanpa itu Penjaga Mic tetap jalan.
+
 ## Build & pasang
 ```bash
 ./scripts/build.sh
