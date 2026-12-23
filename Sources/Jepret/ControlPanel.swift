@@ -49,12 +49,22 @@ final class ControlPanel {
 
         let window = PanelWindow(contentRect: NSRect(origin: .zero, size: PanelView.size))
         window.contentView = view
-        let screen = button?.window?.screen ?? NSScreen.main ?? NSScreen.screens[0]
+        // Ikon bisa tersembunyi (menu bar penuh / di balik notch) → posisinya di luar layar.
+        // Kalau begitu, panel muncul di kanan atas layar tempat kursor berada.
+        let iconFrame = button?.window?.frame
+        let iconScreen = iconFrame.flatMap { f in
+            // Ikon tersembunyi diparkir macOS di luar pita menu bar → anggap tidak ada.
+            NSScreen.screens.first { $0.frame.contains(NSPoint(x: f.midX, y: f.midY)) && f.midY > $0.frame.maxY - 40 }
+        }
+        let screen = iconScreen
+            ?? NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) }
+            ?? NSScreen.main ?? NSScreen.screens[0]
         let visible = screen.visibleFrame
-        let anchor = button?.window?.frame ?? NSRect(x: visible.maxX - 40, y: visible.maxY, width: 1, height: 1)
+        let anchor = iconScreen != nil ? iconFrame! : NSRect(x: visible.maxX - 40, y: visible.maxY, width: 1, height: 1)
         var x = anchor.midX - PanelView.size.width / 2
         x = min(max(x, visible.minX + 8), visible.maxX - PanelView.size.width - 8)
-        window.setFrameOrigin(NSPoint(x: x, y: anchor.minY - PanelView.size.height - 6))
+        let y = min(anchor.minY, visible.maxY) - PanelView.size.height - 6
+        window.setFrameOrigin(NSPoint(x: x, y: max(y, visible.minY + 8)))
         window.alphaValue = 0
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(view)
