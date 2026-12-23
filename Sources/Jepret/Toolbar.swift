@@ -93,6 +93,7 @@ final class Toolbar: NSView {
     private var audioButton: NSButton?
     private var qualityButton: NSButton?
     private var fpsButton: NSButton?
+    private var cameraButton: NSButton?
 
     private func buildRecordControls() {
         let audio = iconButton(RecordSettings.audio.symbol, RecordSettings.audio.hint, #selector(cycleAudio))
@@ -120,6 +121,11 @@ final class Toolbar: NSView {
         fps.heightAnchor.constraint(equalToConstant: 28).isActive = true
         fpsButton = fps
         stack.addArrangedSubview(fps)
+
+        let cam = iconButton("video.fill", "", #selector(toggleCamera))
+        cameraButton = cam
+        stack.addArrangedSubview(cam)
+        updateCameraButton()
 
         stack.addArrangedSubview(separator())
 
@@ -160,6 +166,25 @@ final class Toolbar: NSView {
         RecordSettings.fps = RecordSettings.fps == 30 ? 60 : 30
         fpsButton?.title = "\(RecordSettings.fps)fps"
         window?.makeFirstResponder(overlay)
+    }
+
+    @objc func toggleCamera() {
+        RecordSettings.camera.toggle()
+        updateCameraButton()
+        overlay?.refreshCamera()
+        window?.makeFirstResponder(overlay)
+    }
+
+    private func updateCameraButton() {
+        let on = RecordSettings.camera
+        let image = NSImage(systemSymbolName: on ? "video.fill" : "video.slash", accessibilityDescription: "Kamera")?
+            .withSymbolConfiguration(.init(pointSize: 14, weight: .medium))
+        cameraButton?.image = image
+        cameraButton?.contentTintColor = on ? NSColor.systemPurple.blended(withFraction: 0.35, of: .white) : NSColor(white: 0.92, alpha: 1)
+        cameraButton?.layer?.backgroundColor = on ? NSColor.systemPurple.withAlphaComponent(0.28).cgColor : nil
+        cameraButton?.toolTip = on
+            ? "Kamera nyala: gelembung muka ikut terekam (seret untuk pindah, klik untuk ganti ukuran). Klik atau C untuk matikan"
+            : "Kamera mati. Klik atau C untuk tampilkan gelembung muka seperti Loom"
     }
 
     @objc private func startRecording() { overlay?.startRecording() }

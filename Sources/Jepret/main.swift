@@ -224,6 +224,13 @@ MainActor.assumeIsolated {
         exit((try? MeetingPage.write(folder: URL(fileURLWithPath: CommandLine.arguments[2]))) == nil ? 1 : 0)
     }
 
+    // `open -n -W Jepret.app --args --facecam-test <folder>`: gelembung kamera ikut terekam? → <folder>/tes-kamera.txt
+    if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--facecam-test" {
+        NSApplication.shared.setActivationPolicy(.accessory)
+        FaceCamTest.run(folder: CommandLine.arguments[2])
+        NSApplication.shared.run()
+    }
+
     if CommandLine.arguments.count >= 2, CommandLine.arguments[1] == "--meeting-detect" {
         print(MeetingDetector.report().joined(separator: "\n"))
         exit(0)
