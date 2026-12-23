@@ -136,6 +136,9 @@ final class MicGuard {
     var discordFile = DiscordMicStatus.file
     /// Mode uji: bundle yang diabaikan (mis. Jepret terpasang yang sedang mengukur level).
     var ignoredBundles: Set<String> = []
+    /// Selalu diabaikan: replayd = layanan rekam layar/tangkap suara macOS. Utilitas (mis. Vorssaint) memakainya
+    /// untuk menangkap suara app sepanjang hari → cahaya menyala padahal tidak ada app meeting (owner 22 Des).
+    static let alwaysIgnored: Set<String> = ["com.apple.replayd"]
     /// Discord sedang membuka mic (menurut CoreAudio).
     private(set) var discordOpen = false
     /// Pemakai mic yang dinilai dengan logika suara/selalu (bukan Discord yang statusnya segar).
@@ -251,7 +254,7 @@ final class MicGuard {
                 // Jepret sendiri (meeting, meter level) tidak dihitung.
                 guard let pid = Self.pid(of: p), pid != getpid() else { continue }
                 let bundle = Self.bundleID(p)
-                if let bundle, ignoredBundles.contains(bundle) { continue }
+                if let bundle, ignoredBundles.contains(bundle) || Self.alwaysIgnored.contains(bundle) { continue }
                 pids.insert(pid)
                 if bundle?.lowercased().hasPrefix("com.hnc.discord") == true { discordUse = true } else { otherUse = true }
                 let name = Self.appName(pid: pid, bundle: bundle)
