@@ -112,6 +112,11 @@ enum RecordSettings {
         }
         set { UserDefaults.standard.set(newValue.rawValue, forKey: "recAudio") }
     }
+    /// Gelembung kamera (muka) ikut tampil & terekam saat rekam layar, seperti Loom.
+    static var camera: Bool {
+        get { UserDefaults.standard.bool(forKey: "recCamera") }
+        set { UserDefaults.standard.set(newValue, forKey: "recCamera") }
+    }
 }
 
 /// Rekam satu area layar ke MP4 lewat ScreenCaptureKit + AVAssetWriter (bitrate terkendali).
