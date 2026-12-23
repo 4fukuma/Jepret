@@ -2,3 +2,10 @@
 build/
 _arsip/
 .DS_Store
+
+# Windows (.NET)
+windows/**/bin/
+windows/**/obj/
+windows/**/publish/
+*.user
+.vs/
