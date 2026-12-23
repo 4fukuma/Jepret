@@ -3,6 +3,10 @@
 Pengganti Lightshot untuk Mac Apple Silicon. Native Swift/AppKit, tanpa upload ke internet.
 
 ## Pakai
+- **Klik ikon Jepret di menu bar** → panel 4 kartu berikon: **Screenshot** (⌘9), **Rekam layar** (⇧⌘9), **Layar + muka** (rekam layar dengan gelembung kamera), **Rekam meeting + rangkum** (⇧⌘0). Di bawahnya status Penjaga Mic + meeting dan tombol Folder rekaman / Folder meeting. Esc atau klik di luar = tutup.
+- **Pengaturan** (tombol di panel, atau klik kanan ikon): rekam layar saat meeting, tombol meeting melayang, proses ulang meeting, API key, Penjaga Mic, buka saat login, perbaiki izin.
+- Saat merekam, klik ikon merah + timer tetap = berhenti (seperti dulu).
+- Uji tampilan tanpa menu bar: `Jepret --panel-snapshot <out.png>` (+ `-rekam.png`, `-terdeteksi.png`).
 - **⌘9** (sama seperti Lightshot), atau ikon kamera di menu bar → seret untuk memilih area.
 - Alat: Pilih/geser (V), Pena (P), Garis (L), Panah (A), Kotak (R), Stabilo (M), Teks (T), Sensor (S). Scroll mouse = tebal garis.
 - **Sensor (S)** — tarik kotak di atas data (ID, email, nama PT) untuk menyamarkannya. 3 gaya, pilih lewat tombol kecil di sebelah ikon Sensor atau tekan **S** lagi untuk ganti; pilihan terakhir diingat:
@@ -16,9 +20,23 @@ Pengganti Lightshot untuk Mac Apple Silicon. Native Swift/AppKit, tanpa upload k
   - Tombol suara (klik untuk ganti): Tanpa suara → **Suara Mac** (default) → **Suara Mac + Mikrofon** (ikon speaker + mic) → Mikrofon saja.
   - "Suara Mac + Mikrofon": suara laptop (video, Discord, musik) dan suara Anda direkam ke 2 track, lalu saat berhenti digabung jadi **satu track audio** di MP4 (video tidak di-encode ulang), jadi terdengar di semua pemutar/WhatsApp/sosmed. Suara Mac diturunkan sedikit (75%) supaya suara bicara tidak tenggelam. Mikrofon butuh macOS 15+.
   Berhenti: **⌘⇧9** lagi atau klik ikon merah + timer di menu bar. File MP4 masuk `~/Movies/Jepret`, tersalin ke clipboard, dan ditunjukkan di Finder.
+  - **Kamera (muka) seperti Loom**: tombol kamera di bar rekam (atau tekan **C**) → gelembung bulat berisi muka muncul di pojok kiri bawah area. Gelembung benar-benar tampil di layar, jadi ikut terekam di MP4 (jendela Jepret lain tetap tidak terekam). **Seret** untuk pindah (juga saat merekam), **klik** untuk ganti ukuran (Kecil 140 / Sedang 200 / Besar 280 pt), klik kanan untuk pilih ukuran atau buka izin Kamera. Gambar dicerminkan seperti FaceTime. Pilihan nyala/mati + ukuran diingat. Izin Kamera diminta sekali saat pertama dinyalakan. Uji: `open -n -W /Applications/Jepret.app --args --facecam-test <folder>` (rekam 2× 2,5 dtk: dengan & tanpa pengecualian jendela gelembung → `tes-kamera.txt` + frame PNG).
   - Pilihan 30fps (default) atau 60fps (lebih halus, ±1,4× lebih besar: Hemat ±10 MB/menit, Standar ±19 MB/menit).
   - Hemat (HEVC, ukuran tampilan) ±7 MB/menit · Standar (H.264) ±14 MB/menit · Tajam (Retina penuh). Diukur dengan konten bergulir terus; layar yang diam jauh lebih kecil.
 - Menu bar → "Buka saat login" supaya otomatis jalan.
+
+## Pasang di Mac lain (dari GitHub)
+Butuh Mac Apple Silicon, macOS 14+ (rekam mic di rekam layar: macOS 15+), dan Xcode Command Line Tools (`xcode-select --install`, Swift 5.9+). Tanpa dependensi lain untuk screenshot, rekam layar, dan rekam muka.
+```bash
+git clone <url repo ini> Jepret && cd Jepret
+./scripts/build.sh                       # build + uji bawaan → build/Jepret.app
+rm -rf /Applications/Jepret.app && cp -R build/Jepret.app /Applications/ && open /Applications/Jepret.app
+```
+- Saat pertama dipakai, macOS meminta izin **Rekam Layar** (wajib), **Mikrofon** (rekam suara/meeting), dan **Kamera** (rekam muka). Izin Rekam Layar butuh buka ulang Jepret setelah diberikan.
+- Tanpa sertifikat "Jepret Local Signing", build ditandatangani ad-hoc: jalan normal, tapi izin Rekam Layar diminta ulang setiap kali build baru dipasang. Supaya tidak: buat sertifikat penandatanganan kode bernama persis `Jepret Local Signing` di Keychain Access (Certificate Assistant → Create a Certificate → Code Signing).
+- ⌘9 bentrok dengan Lightshot: tutup Lightshot dulu.
+- Rekam meeting + rangkuman butuh tambahan: `brew install whisper-cpp`, model Whisper di `~/Library/Application Support/Jepret/models/` ([ggml-large-v3-turbo-q5_0.bin](https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin) untuk transkrip, [ggml-small-q5_1.bin](https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin) untuk Bantu jawab), dan API key Anthropic sendiri (menu → Atur API key Anthropic…, disimpan di Keychain).
+- Integrasi Touchbar Claude (status mic Discord) opsional; tanpa itu Penjaga Mic tetap jalan.
 
 ## Build & pasang
 ```bash

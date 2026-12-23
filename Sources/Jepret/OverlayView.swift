@@ -454,6 +454,10 @@ final class OverlayView: NSView, NSTextFieldDelegate {
             if mode == .record { startRecording() } else { finish(.copy) }
             return
         }
+        if mode == .record, event.charactersIgnoringModifiers?.lowercased() == "c" {   // C = kamera
+            toolbar.toggleCamera()
+            return
+        }
         guard mode == .shot else { super.keyDown(with: event); return }
         if event.keyCode == 51 || event.keyCode == 117 {                        // Delete / ⌦
             deleteSelectedSensor()
@@ -576,7 +580,18 @@ final class OverlayView: NSView, NSTextFieldDelegate {
 
     // MARK: - Toolbar
 
+    /// Beri tahu controller area rekam terbaru (untuk gelembung kamera).
+    func refreshCamera() {
+        guard mode == .record else { return }
+        guard let sel = selection, let w = window, sel.width >= 1 else {
+            if !RecordSettings.camera { FaceCam.shared.hide() }
+            return
+        }
+        controller?.recordAreaChanged(sel.offsetBy(dx: w.frame.minX, dy: w.frame.minY))
+    }
+
     private func layoutToolbar() {
+        refreshCamera()
         guard let sel = selection, case .none = drag else {
             if case .drawing = drag { return }
             toolbar.isHidden = selection == nil || isCreating

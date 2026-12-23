@@ -35,6 +35,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>
   <key>NSMicrophoneUsageDescription</key><string>Jepret merekam suara mikrofon saat rekam layar dengan mikrofon atau rekam meeting.</string>
+  <key>NSCameraUsageDescription</key><string>Jepret menampilkan gelembung kamera (muka) yang ikut terekam saat rekam layar.</string>
   <key>NSHighResolutionCapable</key><true/>
 </dict>
 </plist>

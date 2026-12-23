@@ -149,6 +149,12 @@ MainActor.assumeIsolated {
         NSApplication.shared.run()
     }
 
+    // `--panel-snapshot <out.png>`: render panel kartu menu bar (+ varian -rekam/-terdeteksi) tanpa menu bar.
+    if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--panel-snapshot" {
+        NSApplication.shared.setActivationPolicy(.prohibited)
+        exit(ControlPanel.snapshot(to: URL(fileURLWithPath: CommandLine.arguments[2])) ? 0 : 1)
+    }
+
     if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--float-snapshot" {
         NSApplication.shared.setActivationPolicy(.prohibited)
         MeetingFloat().snapshot(to: URL(fileURLWithPath: CommandLine.arguments[2]))
@@ -222,6 +228,13 @@ MainActor.assumeIsolated {
     // `--meeting-html <folder>`: buat ulang rangkuman.html dari rangkuman.md, tanpa panggil API.
     if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--meeting-html" {
         exit((try? MeetingPage.write(folder: URL(fileURLWithPath: CommandLine.arguments[2]))) == nil ? 1 : 0)
+    }
+
+    // `open -n -W Jepret.app --args --facecam-test <folder>`: gelembung kamera ikut terekam? → <folder>/tes-kamera.txt
+    if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--facecam-test" {
+        NSApplication.shared.setActivationPolicy(.accessory)
+        FaceCamTest.run(folder: CommandLine.arguments[2])
+        NSApplication.shared.run()
     }
 
     if CommandLine.arguments.count >= 2, CommandLine.arguments[1] == "--meeting-detect" {

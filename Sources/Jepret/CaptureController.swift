@@ -64,7 +64,17 @@ final class CaptureController {
         if let w = keyWindow ?? windows.first { w.makeFirstResponder(w.contentView) }
     }
 
-    func cancel() { close() }
+    func cancel() {
+        close()
+        if !recorder.isRecording { FaceCam.shared.hide() }
+    }
+
+    /// Area rekam berubah (koordinat layar global). Gelembung kamera muncul/mengikuti bila kamera nyala.
+    func recordAreaChanged(_ area: NSRect) {
+        guard !recorder.isRecording else { return }
+        guard RecordSettings.camera else { FaceCam.shared.hide(); return }
+        if FaceCam.shared.isVisible { FaceCam.shared.follow(area) } else { FaceCam.shared.show(in: area) }
+    }
 
     func finish(_ image: CGImage, pointSize: NSSize, action: Action) {
         close()
@@ -80,11 +90,13 @@ final class CaptureController {
         close()
         Task { @MainActor in
             do {
+                let face = RecordSettings.camera ? FaceCam.shared.windowID.map { [$0] } ?? [] : []
                 try await recorder.start(screen: screen, rect: rect,
                                          quality: RecordSettings.quality, audio: RecordSettings.audio,
-                                         fps: RecordSettings.fps)
+                                         fps: RecordSettings.fps, includeWindows: face)
                 onRecordingChange?(true)
             } catch {
+                FaceCam.shared.hide()
                 NSApp.activate(ignoringOtherApps: true)
                 NSAlert(error: error).runModal()
             }
@@ -95,6 +107,7 @@ final class CaptureController {
         guard recorder.isRecording else { return }
         Task { @MainActor in
             let url = await recorder.stop()
+            FaceCam.shared.hide()
             onRecordingChange?(false)
             guard let url else {
                 NSApp.activate(ignoringOtherApps: true)

@@ -112,6 +112,11 @@ enum RecordSettings {
         }
         set { UserDefaults.standard.set(newValue.rawValue, forKey: "recAudio") }
     }
+    /// Gelembung kamera (muka) ikut tampil & terekam saat rekam layar, seperti Loom.
+    static var camera: Bool {
+        get { UserDefaults.standard.bool(forKey: "recCamera") }
+        set { UserDefaults.standard.set(newValue, forKey: "recCamera") }
+    }
 }
 
 /// Rekam satu area layar ke MP4 lewat ScreenCaptureKit + AVAssetWriter (bitrate terkendali).
@@ -131,7 +136,7 @@ final class Recorder {
     /// `rect` dalam koordinat titik layar `screen` (asal kiri-bawah, seperti NSView).
     func start(screen: NSScreen, rect: NSRect, quality: RecordQuality, audio: RecordAudio,
                outputURL: URL? = nil, showBorder: Bool = true, excludeSelf: Bool = true, fps: Int = 30,
-               frameTap: RecordingSink.FrameTap? = nil) async throws {
+               frameTap: RecordingSink.FrameTap? = nil, includeWindows: [CGWindowID] = []) async throws {
         guard stream == nil else { return }
         if audio.usesMic {
             let granted = await AVCaptureDevice.requestAccess(for: .audio)
@@ -143,9 +148,13 @@ final class Recorder {
         guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber,
               let display = content.displays.first(where: { $0.displayID == number.uint32Value })
         else { throw CaptureError.noDisplays }
-        // Bingkai merah & jendela Jepret lain tidak ikut terekam.
+        // Bingkai merah & jendela Jepret lain tidak ikut terekam, kecuali `includeWindows` (gelembung kamera).
         let me = excludeSelf ? content.applications.filter { $0.processID == getpid() } : []
-        let filter = SCContentFilter(display: display, excludingApplications: me, exceptingWindows: [])
+        let keep = content.windows.filter { includeWindows.contains($0.windowID) }
+        if keep.count != includeWindows.count {
+            NSLog("Jepret: %d dari %d jendela pengecualian tidak ditemukan", includeWindows.count - keep.count, includeWindows.count)
+        }
+        let filter = SCContentFilter(display: display, excludingApplications: me, exceptingWindows: keep)
 
         let outScale: CGFloat = quality == .tajam ? screen.backingScaleFactor : 1
         let width = Int(rect.width * outScale) & ~1   // encoder butuh ukuran genap
