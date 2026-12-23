@@ -5,27 +5,36 @@ using System.Windows.Media.Imaging;
 
 namespace Jepret;
 
-/// Satu monitor yang dibekukan. `Bounds` dalam piksel layar virtual.
-internal sealed record Shot(Native.RECT Bounds, double Scale, BitmapSource Image);
+/// `Bounds` dalam piksel layar virtual.
+internal sealed record ScreenInfo(nint Monitor, Native.RECT Bounds, double Scale);
+
+/// Satu monitor yang dibekukan.
+internal sealed record Shot(ScreenInfo Screen, BitmapSource Image);
 
 internal static class ScreenGrabber
 {
-    /// Bekukan semua monitor sekaligus, sebelum overlay muncul.
-    public static List<Shot> CaptureAll()
+    public static List<ScreenInfo> Monitors()
     {
         var monitors = new List<nint>();
         Native.EnumDisplayMonitors(0, 0, (monitor, _, _, _) => { monitors.Add(monitor); return true; }, 0);
+        return monitors.ConvertAll(monitor =>
+        {
+            var info = new Native.MONITORINFO { cbSize = Marshal.SizeOf<Native.MONITORINFO>() };
+            if (!Native.GetMonitorInfo(monitor, ref info)) throw new Win32Exception();
+            var scale = Native.GetDpiForMonitor(monitor, 0, out var dpi, out _) == 0 ? dpi / 96.0 : 1;
+            return new ScreenInfo(monitor, info.rcMonitor, scale);
+        });
+    }
+
+    /// Bekukan semua monitor sekaligus, sebelum overlay muncul.
+    public static List<Shot> CaptureAll()
+    {
+        var monitors = Monitors();
         var screen = Native.GetDC(0);
         if (screen == 0) throw new Win32Exception("Layar tidak bisa dibaca.");
         try
         {
-            return monitors.ConvertAll(monitor =>
-            {
-                var info = new Native.MONITORINFO { cbSize = Marshal.SizeOf<Native.MONITORINFO>() };
-                if (!Native.GetMonitorInfo(monitor, ref info)) throw new Win32Exception();
-                var scale = Native.GetDpiForMonitor(monitor, 0, out var dpi, out _) == 0 ? dpi / 96.0 : 1;
-                return new Shot(info.rcMonitor, scale, Capture(screen, info.rcMonitor));
-            });
+            return monitors.ConvertAll(monitor => new Shot(monitor, Capture(screen, monitor.Bounds)));
         }
         finally
         {

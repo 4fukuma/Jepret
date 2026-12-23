@@ -11,6 +11,9 @@ internal sealed record Settings
     public string? LastSaveFolder { get; init; }
     /// Petunjuk mematikan PrtSc milik Snipping Tool cukup muncul sekali.
     public bool PrintScreenHintShown { get; init; }
+    public RecordQuality RecordQuality { get; init; } = RecordQuality.Hemat;
+    public RecordAudio RecordAudio { get; init; } = RecordAudio.System;
+    public int RecordFps { get; init; } = 30;
 
     private static readonly string FilePath =
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Jepret", "settings.json");

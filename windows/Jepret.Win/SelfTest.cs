@@ -11,7 +11,7 @@ using BitmapFrame = System.Windows.Media.Imaging.BitmapFrame;
 
 namespace Jepret;
 
-/// `--selftest <out.png>`: uji screenshot tanpa layar. Laporan ke stdout + `<out>.txt`, gambar ke `<out>-*.png`.
+/// `--selftest <out.png>`: uji screenshot + pilihan rekam tanpa layar dan tanpa perangkat suara. Laporan ke stdout + `<out>.txt`, gambar ke `<out>-*.png`.
 internal static class SelfTest
 {
     private sealed class Failure(string message) : Exception(message);
@@ -30,6 +30,9 @@ internal static class SelfTest
             Interaction();
             Sensors();
             ClipboardFormats();
+            RecordMode();
+            RecordSizes();
+            SoundMix();
             Log("SELFTEST OK");
         }
         catch (Exception e)
@@ -81,9 +84,9 @@ internal static class SelfTest
 
     private static void Save(BitmapSource image, string suffix) => File.WriteAllBytes($"{_base}-{suffix}.png", Output.Png(image));
 
-    private static OverlayView View(BitmapSource image, double scale)
+    private static OverlayView View(BitmapSource image, double scale, OverlayMode mode = OverlayMode.Screenshot)
     {
-        var view = new OverlayView(image, scale) { SensorStyle = SensorStyle.Blur };
+        var view = new OverlayView(image, scale, mode) { SensorStyle = SensorStyle.Blur };
         view.Measure(new Size(image.PixelWidth / scale, image.PixelHeight / scale));
         view.Arrange(new Rect(0, 0, image.PixelWidth / scale, image.PixelHeight / scale));
         return view;
@@ -372,5 +375,87 @@ internal static class SelfTest
         var png = BitmapFrame.Create((Stream)data.GetData("PNG", false)!, BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
         Check(png.PixelWidth == 120 && png.PixelHeight == 80 && Near(At(png, 60, 40), Colors.OrangeRed), "PNG di clipboard rusak");
         Log("CLIPBOARD OK: bitmap + PNG");
+    }
+
+    // MARK: - Rekam (rekaman aslinya diuji lewat --record-test)
+
+    private static void RecordMode()
+    {
+        const double scale = 1.5;
+        var desk = Paint(1720, 960, dc =>
+        {
+            dc.DrawRectangle(new LinearGradientBrush(Color.FromRgb(0x33, 0x3D, 0x52), Color.FromRgb(0x5C, 0x4D, 0x66), 60), null, new Rect(0, 0, 1720, 960));
+            dc.DrawRectangle(Brushes.WhiteSmoke, null, new Rect(340, 150, 1000, 560));
+        });
+        var view = View(desk, scale, OverlayMode.Record);
+        var requested = new List<Int32Rect>();
+        view.RecordingRequested += requested.Add;
+
+        Check(!view.Children.OfType<Toolbar>().Any(), "alat coret muncul di mode rekam");
+        view.HandleKey(Key.Enter, ModifierKeys.None);
+        DragFrom(view, new(400, 200), new(440, 600));
+        view.HandleKey(Key.Enter, ModifierKeys.None);
+        Check(requested.Count == 0, "Enter tanpa area / area terlalu kecil tetap merekam");
+        view.ClearSelection();
+
+        DragFrom(view, new(340, 150), new(1340, 710));
+        Check(!view.HandleKey(Key.P, ModifierKeys.None) && view.Tool == Tool.Select, "pintasan alat coret aktif di mode rekam");
+        DragFrom(view, new(500, 300), new(510, 320));
+        view.HandleKey(Key.Enter, ModifierKeys.None);
+        Check(requested is [{ X: 350, Y: 170, Width: 1000, Height: 560 }], $"area rekam: {string.Join(' ', requested)}");
+
+        view.UpdateLayout();
+        var bar = view.Children.OfType<RecordBar>().Single();
+        Check(bar.Visibility == Visibility.Visible
+            && new Rect(view.RenderSize).Contains(bar.TransformToAncestor(view).TransformBounds(new Rect(bar.RenderSize))), "bar rekam tidak terlihat utuh");
+
+        var example = View(desk, scale, OverlayMode.Record);
+        DragFrom(example, new(340, 150), new(1340, 710));
+        Save(Screen(example, desk, scale), "rekam");
+        Log("MODE REKAM OK");
+    }
+
+    private static void RecordSizes()
+    {
+        foreach (var (width, height, scale, w, h) in new[]
+        {
+            (1920, 1080, 1.0, 1920, 1080), (3840, 2160, 2.0, 1920, 1080), (2880, 1800, 1.75, 2880, 1800),
+            (601, 401, 1.0, 600, 400), (5120, 1440, 1.0, 4096, 1152),
+        })
+        {
+            var format = Recorder.FormatFor(new RecordRequest(0, new Int32Rect(0, 0, width, height), scale, RecordQuality.Standar, 30, RecordAudio.None, ""));
+            Check((format.Width, format.Height) == (w, h), $"{width}×{height} skala {scale}: jadi {format.Width}×{format.Height}, harusnya {w}×{h}");
+        }
+        // Angka RecordQuality.bitrate di versi Mac untuk 1080p.
+        Check(RecordQuality.Hemat.Bitrate(1920, 1080, 30) == 1_500_000 && RecordQuality.Standar.Bitrate(1920, 1080, 30) == 3_732_480
+            && RecordQuality.Hemat.Bitrate(1920, 1080, 60) == 3_000_000 && RecordQuality.Hemat.Bitrate(400, 300, 30) == 500_000, "bitrate beda dengan versi Mac");
+        Log("UKURAN & BITRATE OK");
+    }
+
+    private static void SoundMix()
+    {
+        static float[] Tone(int frames, float value) { var samples = new float[frames * 2]; Array.Fill(samples, value); return samples; }
+        static bool Is(float[] samples, float value) => samples.All(s => Math.Abs(s - value) < 1e-5);
+        static float[] Mix(int frames, long from, params AudioSource[] sources)
+        {
+            var sum = new float[frames * 2];
+            foreach (var source in sources) source.AddTo(sum, from);
+            return sum;
+        }
+
+        AudioSource system = new(microphone: false, 0.75f), mic = new(microphone: true, 1);
+        system.Put(Tone(960, 0.4f), 960, 0);
+        mic.Put(Tone(960, 0.2f), 960, 0);
+        Check(Is(Mix(960, 0, system, mic), 0.5f), "campuran suara PC 75% + mic salah");
+        system.Put(Tone(480, 0.4f), 480, 990);
+        Check(Is(Mix(480, 960, system), 0.3f), "getaran kecil jam perangkat memutus suara");
+        system.Put(Tone(480, 0.4f), 480, 48_000);
+        Check(Is(Mix(960, 1440, system), 0) && Is(Mix(480, 48_000, system), 0.3f), "jeda suara tidak jadi hening");
+        system.Put(Tone(480, 0.4f), 480, 47_000);
+        Check(Is(Mix(480, 47_000 + 4 * 48_000, system), 0), "potongan telat muncul lagi belakangan");
+        AudioSource early = new(microphone: false, 1);
+        early.Put(Tone(960, 0.4f), 960, -480);
+        Check(Is(Mix(480, 0, early), 0.4f) && Is(Mix(480, 480, early), 0), "suara sebelum video mulai ikut terekam");
+        Log("CAMPUR SUARA OK");
     }
 }

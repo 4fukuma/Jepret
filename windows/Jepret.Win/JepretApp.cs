@@ -14,8 +14,10 @@ internal sealed class JepretApp : Application
     private TrayIcon? _tray;
     private ControlPanel? _panel;
     private CaptureController? _capture;
+    private RecordController? _record;
     private readonly HotKeys _hotKeys = new();
     private bool _printScreen;
+    private string _recordKey = "";
 
     public JepretApp(SingleInstance single)
     {
@@ -24,19 +26,21 @@ internal sealed class JepretApp : Application
         Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("/Jepret;component/MenuTheme.xaml", UriKind.Relative) });
     }
 
-    /// Hasil rekaman: Videos\Jepret.
-    public static string RecordingsFolder =>
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), "Jepret");
-
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
         var tray = _tray = new TrayIcon("Jepret: klik untuk panel, klik kanan untuk pengaturan");
         var panel = _panel = new ControlPanel(State, SettingsMenu, Run);
         var capture = _capture = new CaptureController(tray.Notify);
-        tray.Clicked += () => panel.Toggle(tray.Bounds);
+        var record = _record = new RecordController(capture, tray, Open);
+        CaptureShield.WatchPopups();
+        // Ikon merah = sedang merekam: klik untuk berhenti.
+        tray.Clicked += () => { if (record.Since is null) panel.Toggle(tray.Bounds); else record.Toggle(); };
         tray.MenuRequested += ShowTrayMenu;
-        _hotKeys.Add(Native.MOD_CONTROL | Native.MOD_ALT, HotKeys.Nine, capture.Start);
+        _hotKeys.Add(Native.MOD_CONTROL | Native.MOD_ALT, HotKeys.Nine, () => capture.Start(OverlayMode.Screenshot));
+        var main = _hotKeys.Add(Native.MOD_CONTROL | Native.MOD_SHIFT, HotKeys.PrintScreen, record.Toggle);
+        _hotKeys.Add(Native.MOD_CONTROL | Native.MOD_ALT | Native.MOD_SHIFT, HotKeys.Nine, record.Toggle);
+        _recordKey = main ? "Ctrl+Shift+PrtSc" : "Ctrl+Alt+Shift+9";
         if (!PrintScreenWorks() && !Settings.Current.PrintScreenHintShown)
         {
             tray.Notify($"Screenshot: {BackupKey}", HotKeys.SnippingToolOwnsPrintScreen()
@@ -49,6 +53,7 @@ internal sealed class JepretApp : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        _record?.FinishNow();
         _hotKeys.Dispose();
         _tray?.Dispose();
         base.OnExit(e);
@@ -58,11 +63,11 @@ internal sealed class JepretApp : Application
     {
         switch (action)
         {
-            case PanelAction.Shot: await Task.Delay(200); _capture?.Start(); break; // beri waktu panel hilang dari layar
-            // Diisi di tahap 3–4; sementara jujur bilang belum ada.
-            case PanelAction.Record: _tray?.Notify("Rekam layar belum tersedia", "Menyusul di tahap 3."); break;
+            case PanelAction.Shot: await Task.Delay(200); _capture?.Start(OverlayMode.Screenshot); break; // beri waktu panel hilang dari layar
+            case PanelAction.Record: await Task.Delay(200); _record?.Toggle(); break;
+            // Diisi di tahap 4; sementara jujur bilang belum ada.
             case PanelAction.RecordFace: _tray?.Notify("Layar + muka belum tersedia", "Menyusul di tahap 4."); break;
-            case PanelAction.OpenRecordings: Open(Directory.CreateDirectory(RecordingsFolder).FullName); break;
+            case PanelAction.OpenRecordings: Open(Directory.CreateDirectory(Recorder.Folder).FullName); break;
             case PanelAction.Quit: Shutdown(); break;
         }
     }
@@ -76,11 +81,11 @@ internal sealed class JepretApp : Application
     /// Dicek lagi tiap panel dibuka, jadi labelnya selalu tombol yang benar-benar jalan.
     private bool PrintScreenWorks()
     {
-        _printScreen = _printScreen || (_capture is { } capture && _hotKeys.Add(0, HotKeys.PrintScreen, capture.Start));
+        _printScreen = _printScreen || (_capture is { } capture && _hotKeys.Add(0, HotKeys.PrintScreen, () => capture.Start(OverlayMode.Screenshot)));
         return _printScreen && !HotKeys.SnippingToolOwnsPrintScreen();
     }
 
-    private PanelState State() => new(ShotKey: PrintScreenWorks() ? "PrtSc" : BackupKey);
+    private PanelState State() => new(_record?.Since, PrintScreenWorks() ? "PrtSc" : BackupKey, _recordKey);
 
     // MARK: - Pengaturan
 

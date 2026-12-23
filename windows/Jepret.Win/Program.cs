@@ -13,6 +13,10 @@ internal static class Program
         if (args.Length >= 2 && args[0] == "--selftest")
             return SelfTest.Run(args[1]) ? 0 : 1;
 
+        // `Jepret.exe --record-test <out.mp4> <hemat|standar> <detik> [30|60] [none|system|mic|systemMic]`: rekam jendela uji, ukur MB/menit.
+        if (args.Length >= 4 && args[0] == "--record-test")
+            return RecordTest.Run(args[1..]) ? 0 : 1;
+
         // Jepret sudah jalan → minta yang lama membuka panelnya (berguna kalau ikon tersembunyi di balik ^).
         using var single = SingleInstance.TryAcquire();
         if (single is null) return 0;

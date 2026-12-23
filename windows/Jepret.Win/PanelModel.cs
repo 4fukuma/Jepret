@@ -5,7 +5,7 @@ namespace Jepret;
 public enum PanelAction { Shot, Record, RecordFace, OpenRecordings, Quit }
 
 /// Keadaan yang memengaruhi isi panel.
-public sealed record PanelState(DateTime? ScreenSince = null, string ShotKey = "PrtSc");
+public sealed record PanelState(DateTime? ScreenSince = null, string ShotKey = "PrtSc", string RecordKey = "Ctrl+Shift+PrtSc");
 
 /// Warna panel, sama dengan PanelColor di versi Mac.
 internal static class PanelColor
@@ -41,8 +41,8 @@ public sealed record CardModel(IconKind Icon, Color Color, string Title, string 
     [
         new(IconKind.Viewfinder, PanelColor.Blue, "Screenshot", "Pilih area, coret, lalu salin", state.ShotKey, PanelAction.Shot),
         state.ScreenSince is { } since
-            ? new(IconKind.Stop, PanelColor.Red, "Berhenti rekam", $"Merekam {Clock(since)}", "Ctrl+Shift+PrtSc", PanelAction.Record, Live: true)
-            : new(IconKind.Record, PanelColor.Red, "Rekam layar", "MP4 ringan, tetap HD", "Ctrl+Shift+PrtSc", PanelAction.Record),
+            ? new(IconKind.Stop, PanelColor.Red, "Berhenti rekam", $"Merekam {Elapsed(since)}", state.RecordKey, PanelAction.Record, Live: true)
+            : new(IconKind.Record, PanelColor.Red, "Rekam layar", "MP4 ringan, tetap HD", state.RecordKey, PanelAction.Record),
         state.ScreenSince is not null
             ? new(IconKind.Person, PanelColor.Purple, "Layar + muka", "Sedang merekam layar", null, null)
             : new(IconKind.Person, PanelColor.Purple, "Layar + muka", "Kamera bulat ikut terekam", "Baru", PanelAction.RecordFace),
@@ -50,7 +50,7 @@ public sealed record CardModel(IconKind Icon, Color Color, string Title, string 
         new(IconKind.WaveMic, PanelColor.Orange, "Rekam meeting", "Transkrip + rangkuman AI", "Segera", null),
     ];
 
-    private static string Clock(DateTime since)
+    internal static string Elapsed(DateTime since)
     {
         var s = Math.Max(0, (int)(DateTime.Now - since).TotalSeconds);
         return s >= 3600 ? $"{s / 3600}:{s / 60 % 60:00}:{s % 60:00}" : $"{s / 60}:{s % 60:00}";

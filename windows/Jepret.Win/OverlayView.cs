@@ -10,7 +10,9 @@ namespace Jepret;
 
 internal enum OutputAction { Copy, Save }
 
-/// Layar beku satu monitor: pilih area, coret, lalu salin/simpan.
+internal enum OverlayMode { Screenshot, Record }
+
+/// Layar beku satu monitor: pilih area, coret, lalu salin/simpan. Mode rekam: pilih area saja, lalu Rekam.
 /// Semua koordinat di sini piksel gambar; WPF baru dibagi skala monitor saat menggambar.
 internal sealed class OverlayView : Canvas
 {
@@ -26,13 +28,17 @@ internal sealed class OverlayView : Canvas
 
     public event Action<BitmapSource, OutputAction>? Finished;
     public event Action? Cancelled;
+    /// Area rekam sudah dipilih, dalam piksel monitor ini.
+    public event Action<Int32Rect>? RecordingRequested;
     /// Pilihan area baru dimulai di monitor ini.
     public event Action? SelectionStarted;
 
     private readonly BitmapSource _image;
     private readonly double _scale;
     private readonly LayerRenderer _renderer;
-    private readonly Toolbar _toolbar;
+    private readonly OverlayMode _mode;
+    private readonly Toolbar? _toolbar;
+    private readonly FrameworkElement _bar;
     private readonly DispatcherTimer _flashTimer = new() { Interval = TimeSpan.FromSeconds(2.5) };
     private readonly List<Annotation[]> _history = [];
 
@@ -47,8 +53,9 @@ internal sealed class OverlayView : Canvas
     private double _lineWidth = 3;
     private SensorStyle _sensorStyle = Settings.Current.SensorStyle;
 
-    public OverlayView(BitmapSource image, double scale)
+    public OverlayView(BitmapSource image, double scale, OverlayMode mode = OverlayMode.Screenshot)
     {
+        _mode = mode;
         _image = image;
         _scale = scale;
         _renderer = new LayerRenderer(image, scale);
@@ -57,8 +64,9 @@ internal sealed class OverlayView : Canvas
         ClipToBounds = true;
         Cursor = Cursors.Cross;
         RenderOptions.SetBitmapScalingMode(this, BitmapScalingMode.NearestNeighbor);
-        _toolbar = new Toolbar(this) { Visibility = Visibility.Collapsed };
-        Children.Add(_toolbar);
+        _bar = mode == OverlayMode.Record ? new RecordBar(this) : _toolbar = new Toolbar(this);
+        _bar.Visibility = Visibility.Collapsed;
+        Children.Add(_bar);
         _flashTimer.Tick += (_, _) => { _flashTimer.Stop(); _flash = null; InvalidateVisual(); };
     }
 
@@ -109,7 +117,7 @@ internal sealed class OverlayView : Canvas
 
     private void Refresh()
     {
-        _toolbar.Refresh();
+        _toolbar?.Refresh();
         InvalidateVisual();
     }
 
@@ -160,7 +168,7 @@ internal sealed class OverlayView : Canvas
 
         if (Selection is not { } sel)
         {
-            DrawHint(dc, "Seret untuk memilih area  ·  Esc untuk batal", new Point(ImageBounds.Width / 2, ImageBounds.Height / 2));
+            DrawHint(dc, _mode == OverlayMode.Record ? "Seret untuk memilih area yang direkam  ·  Esc untuk batal" : "Seret untuk memilih area  ·  Esc untuk batal", new Point(ImageBounds.Width / 2, ImageBounds.Height / 2));
             return;
         }
 
@@ -171,7 +179,7 @@ internal sealed class OverlayView : Canvas
 
         var frame = sel;
         frame.Inflate(0.5 * _scale, 0.5 * _scale);
-        dc.DrawRectangle(null, new Pen(Brushes.White, _scale) { DashStyle = new DashStyle([4, 3], 0), DashCap = PenLineCap.Flat }, frame);
+        dc.DrawRectangle(null, new Pen(_mode == OverlayMode.Record ? PanelColor.Brush(PanelColor.Red) : Brushes.White, _scale) { DashStyle = new DashStyle([4, 3], 0), DashCap = PenLineCap.Flat }, frame);
         var edge = new Pen(new SolidColorBrush(Color.FromArgb(153, 0, 0, 0)), _scale);
         foreach (var handle in Handles(sel, 7)) dc.DrawRectangle(Brushes.White, edge, handle);
 
@@ -465,6 +473,14 @@ internal sealed class OverlayView : Canvas
 
     public bool HandleKey(Key key, ModifierKeys modifiers)
     {
+        if (_mode == OverlayMode.Record)
+        {
+            if (modifiers != ModifierKeys.None) return false;
+            if (key == Key.Escape) Cancel();
+            else if (key == Key.Enter) StartRecording();
+            else return false;
+            return true;
+        }
         if (modifiers == ModifierKeys.Control)
         {
             switch (key)
@@ -535,13 +551,21 @@ internal sealed class OverlayView : Canvas
         if (RenderSelection() is { } image) Finished?.Invoke(image, action);
     }
 
+    public void StartRecording()
+    {
+        if (Selection is not { } r) return;
+        var smallest = Recorder.SmallestArea(_scale);
+        if (r.Width < smallest || r.Height < smallest) Flash($"Area terlalu kecil untuk direkam (minimal {smallest} × {smallest})");
+        else RecordingRequested?.Invoke(new Int32Rect((int)r.X, (int)r.Y, (int)r.Width, (int)r.Height));
+    }
+
     /// Piksel asli area pilihan + coretan, pada resolusi penuh.
     public BitmapSource? RenderSelection() =>
         Selection is { Width: >= 1, Height: >= 1 } r
             ? _renderer.Render(new Int32Rect((int)r.X, (int)r.Y, (int)r.Width, (int)r.Height), Annotations)
             : null;
 
-    private void Flash(string text)
+    internal void Flash(string text)
     {
         _flash = text;
         _flashTimer.Stop();
@@ -556,17 +580,17 @@ internal sealed class OverlayView : Canvas
     {
         if (Selection is not { } sel || _drag is Drag.Creating)
         {
-            _toolbar.Visibility = Visibility.Collapsed;
+            _bar.Visibility = Visibility.Collapsed;
             return;
         }
-        _toolbar.Visibility = Visibility.Visible;
-        _toolbar.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-        var size = _toolbar.DesiredSize;
+        _bar.Visibility = Visibility.Visible;
+        _bar.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        var size = _bar.DesiredSize;
         double width = ImageBounds.Width / _scale, height = ImageBounds.Height / _scale;
         var y = sel.Bottom / _scale + 8;
         if (y + size.Height > height - 6) y = sel.Top / _scale - size.Height - 8;
         if (y < 6) y = sel.Bottom / _scale - size.Height - 8;
-        SetLeft(_toolbar, Math.Round(Math.Max(6, Math.Min(sel.Right / _scale - size.Width, width - size.Width - 6))));
-        SetTop(_toolbar, Math.Round(y));
+        SetLeft(_bar, Math.Round(Math.Max(6, Math.Min(sel.Right / _scale - size.Width, width - size.Width - 6))));
+        SetTop(_bar, Math.Round(y));
     }
 }

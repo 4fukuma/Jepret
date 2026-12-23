@@ -4,70 +4,37 @@
              xmlns:j="clr-namespace:Jepret"
              Cursor="Arrow" FontFamily="Segoe UI" UseLayoutRounding="True">
     <UserControl.Resources>
-        <Style TargetType="j:ToolButton">
-            <!-- Fokus keyboard tetap di overlay supaya pintasan jalan terus. -->
-            <Setter Property="Focusable" Value="False"/>
-            <Setter Property="Width" Value="28"/>
-            <Setter Property="Height" Value="28"/>
-            <Setter Property="Margin" Value="1,0"/>
-            <Setter Property="Foreground" Value="#EBEBEB"/>
-            <Setter Property="AutomationProperties.Name" Value="{Binding ToolTip, RelativeSource={RelativeSource Self}}"/>
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="j:ToolButton">
-                        <Border x:Name="Box" CornerRadius="5" Background="Transparent">
-                            <j:IconView Width="{TemplateBinding IconSize}" Height="{TemplateBinding IconSize}"
-                                        Kind="{TemplateBinding Kind}" Brush="{TemplateBinding Foreground}"/>
-                        </Border>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Box" Property="Background" Value="#17FFFFFF"/>
-                            </Trigger>
-                            <Trigger Property="Active" Value="True">
-                                <Setter TargetName="Box" Property="Background" Value="#24FFFFFF"/>
-                                <Setter Property="Foreground" Value="#3D9BFF"/>
-                            </Trigger>
-                            <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="Box" Property="Background" Value="#33FFFFFF"/>
-                            </Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="ToolStyles.xaml"/>
+            </ResourceDictionary.MergedDictionaries>
 
-        <!-- Lingkaran warna: Foreground = warnanya. -->
-        <Style x:Key="Swatch" TargetType="j:ToolButton">
-            <Setter Property="Focusable" Value="False"/>
-            <Setter Property="Width" Value="22"/>
-            <Setter Property="Height" Value="28"/>
-            <Setter Property="AutomationProperties.Name" Value="{Binding ToolTip, RelativeSource={RelativeSource Self}}"/>
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="j:ToolButton">
-                        <Grid Background="Transparent">
-                            <Ellipse Width="14" Height="14" Fill="{TemplateBinding Foreground}"/>
-                            <Ellipse x:Name="Ring" Width="16" Height="16" Stroke="#59FFFFFF" StrokeThickness="1"/>
-                        </Grid>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="Active" Value="True">
-                                <Setter TargetName="Ring" Property="Width" Value="20"/>
-                                <Setter TargetName="Ring" Property="Height" Value="20"/>
-                                <Setter TargetName="Ring" Property="Stroke" Value="White"/>
-                                <Setter TargetName="Ring" Property="StrokeThickness" Value="2"/>
-                            </Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-
-        <Style x:Key="Line" TargetType="Rectangle">
-            <Setter Property="Width" Value="1"/>
-            <Setter Property="Height" Value="18"/>
-            <Setter Property="Margin" Value="4,0"/>
-            <Setter Property="Fill" Value="#2EFFFFFF"/>
-        </Style>
+            <!-- Lingkaran warna: Foreground = warnanya. -->
+            <Style x:Key="Swatch" TargetType="j:ToolButton">
+                <Setter Property="Focusable" Value="False"/>
+                <Setter Property="Width" Value="22"/>
+                <Setter Property="Height" Value="28"/>
+                <Setter Property="AutomationProperties.Name" Value="{Binding ToolTip, RelativeSource={RelativeSource Self}}"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="j:ToolButton">
+                            <Grid Background="Transparent">
+                                <Ellipse Width="14" Height="14" Fill="{TemplateBinding Foreground}"/>
+                                <Ellipse x:Name="Ring" Width="16" Height="16" Stroke="#59FFFFFF" StrokeThickness="1"/>
+                            </Grid>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="Active" Value="True">
+                                    <Setter TargetName="Ring" Property="Width" Value="20"/>
+                                    <Setter TargetName="Ring" Property="Height" Value="20"/>
+                                    <Setter TargetName="Ring" Property="Stroke" Value="White"/>
+                                    <Setter TargetName="Ring" Property="StrokeThickness" Value="2"/>
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+        </ResourceDictionary>
     </UserControl.Resources>
 
     <Border CornerRadius="9" Background="#F01F1F1F" BorderBrush="#1FFFFFFF" BorderThickness="1" Padding="5,4">

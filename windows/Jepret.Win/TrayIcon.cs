@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Threading;
 using Microsoft.Win32;
 
 namespace Jepret;
@@ -17,11 +18,13 @@ internal sealed class TrayIcon : IDisposable
     private readonly HwndSource _source;
     private readonly int _taskbarCreated = Native.RegisterWindowMessage("TaskbarCreated");
     private nint _icon;
+    private readonly string _idleTip;
     private string _tip;
+    private bool _recording;
 
     public TrayIcon(string tip)
     {
-        _tip = tip;
+        _tip = _idleTip = tip;
         // Jendela tingkat atas tersembunyi (bukan message-only), supaya siaran TaskbarCreated tetap sampai.
         _source = new HwndSource(new HwndSourceParameters("JepretTray") { Width = 0, Height = 0, WindowStyle = 0 });
         _source.AddHook(OnMessage);
@@ -30,6 +33,7 @@ internal sealed class TrayIcon : IDisposable
     }
 
     public nint Handle => _source.Handle;
+    public Dispatcher Dispatcher => _source.Dispatcher;
 
     /// Kotak ikon dalam piksel layar; null kalau Windows tidak tahu posisinya.
     public Native.RECT? Bounds
@@ -49,6 +53,19 @@ internal sealed class TrayIcon : IDisposable
         var data = Data(Native.NIF_INFO);
         data.szInfoTitle = title;
         data.szInfo = text;
+        Native.Shell_NotifyIcon(Native.NIM_MODIFY, ref data);
+    }
+
+    /// null = tidak merekam. Selama merekam ikonnya merah dan tooltip-nya berisi `tip`.
+    public void ShowRecording(string? tip)
+    {
+        _tip = tip ?? _idleTip;
+        if (_recording != tip is not null)
+        {
+            _recording = !_recording;
+            RefreshIcon();
+        }
+        var data = Data(Native.NIF_TIP | Native.NIF_SHOWTIP);
         Native.Shell_NotifyIcon(Native.NIM_MODIFY, ref data);
     }
 
@@ -73,13 +90,14 @@ internal sealed class TrayIcon : IDisposable
         szInfoTitle = "",
     };
 
-    /// Putih di taskbar gelap, hitam di taskbar terang.
-    private static nint MakeIcon()
+    /// Putih di taskbar gelap, hitam di taskbar terang, merah selama merekam.
+    private nint MakeIcon()
     {
         using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
         var light = key?.GetValue("SystemUsesLightTheme") is 1;
         var size = Native.GetSystemMetricsForDpi(Native.SM_CXSMICON, Native.GetDpiForSystem());
-        var png = IconArt.Png(IconKind.Tray, light ? Brushes.Black : Brushes.White, size);
+        var png = _recording ? IconArt.Png(IconKind.Stop, PanelColor.Brush(PanelColor.Red), size)
+            : IconArt.Png(IconKind.Tray, light ? Brushes.Black : Brushes.White, size);
         return Native.CreateIconFromResourceEx(png, png.Length, true, 0x00030000, size, size, 0);
     }
 

@@ -3,10 +3,11 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Media.Imaging;
 using Microsoft.Win32;
+using Windows.Win32;
 
 namespace Jepret;
 
-/// Hasil screenshot → clipboard atau file PNG.
+/// Hasil screenshot → clipboard atau file PNG. Hasil rekaman → clipboard sebagai file + Explorer.
 internal static class Output
 {
     public static byte[] Png(BitmapSource image)
@@ -27,17 +28,42 @@ internal static class Output
     }
 
     /// false kalau clipboard sedang dikunci aplikasi lain.
-    public static bool Copy(BitmapSource image)
+    public static bool Copy(BitmapSource image) => Copy(ClipboardData(image));
+
+    /// Salin file-nya (bukan isinya), jadi bisa langsung di-paste ke WhatsApp atau folder lain.
+    public static bool CopyFile(string path)
+    {
+        var data = new DataObject();
+        data.SetFileDropList([path]);
+        return Copy(data);
+    }
+
+    private static bool Copy(DataObject data)
     {
         try
         {
-            Clipboard.SetDataObject(ClipboardData(image), copy: true);
+            Clipboard.SetDataObject(data, copy: true);
             return true;
         }
         catch (ExternalException)
         {
             return false;
         }
+    }
+
+    /// Buka foldernya di Explorer dengan file ini terpilih. Di thread sendiri karena Explorer bisa lama menjawab.
+    public static void Reveal(string path)
+    {
+        var thread = new Thread(() => Select(path)) { IsBackground = true, Name = "Jepret Explorer" };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+    }
+
+    private static unsafe void Select(string path)
+    {
+        if (PInvoke.SHParseDisplayName(path, null, out var item, 0).Failed) return;
+        PInvoke.SHOpenFolderAndSelectItems(item, 0, null, 0);
+        PInvoke.CoTaskMemFree(item);
     }
 
     /// false kalau dibatalkan.

@@ -73,6 +73,7 @@ internal sealed class ControlPanel(Func<PanelState> state, Func<ContextMenu> set
         _window = window;
         _lastChange = DateTime.UtcNow;
         Place(window, view, icon);
+        CaptureShield.Protect(new WindowInteropHelper(window).EnsureHandle());
         window.Show();
         window.Activate();
         Native.SetForegroundWindow(new WindowInteropHelper(window).Handle);

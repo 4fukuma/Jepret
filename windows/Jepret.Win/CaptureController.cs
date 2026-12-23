@@ -6,12 +6,15 @@ using System.Windows.Media.Imaging;
 
 namespace Jepret;
 
-/// Alur screenshot: bekukan semua monitor → overlay → salin/simpan.
+/// Bekukan semua monitor → overlay pilih area → salin/simpan (screenshot) atau serahkan areanya ke perekam.
 internal sealed class CaptureController(Action<string, string> notify)
 {
+    /// Area untuk direkam sudah dipilih; overlay sudah ditutup.
+    public event Action<ScreenInfo, Int32Rect>? RecordingRequested;
+
     private readonly List<(Window Window, OverlayView View)> _overlays = [];
 
-    public void Start()
+    public void Start(OverlayMode mode)
     {
         if (_overlays.Count > 0) return;
         List<Shot> shots;
@@ -29,9 +32,9 @@ internal sealed class CaptureController(Action<string, string> notify)
         Window? active = null;
         foreach (var shot in shots)
         {
-            var overlay = Open(shot);
+            var overlay = Open(shot, mode);
             _overlays.Add(overlay);
-            if (active is null || shot.Bounds.Contains(mouse)) active = overlay.Window;
+            if (active is null || shot.Screen.Bounds.Contains(mouse)) active = overlay.Window;
         }
         if (active is null) return;
         active.Activate();
@@ -39,17 +42,18 @@ internal sealed class CaptureController(Action<string, string> notify)
         ((UIElement)active.Content).Focus();
     }
 
-    private (Window Window, OverlayView View) Open(Shot shot)
+    private (Window Window, OverlayView View) Open(Shot shot, OverlayMode mode)
     {
-        var view = new OverlayView(shot.Image, shot.Scale);
+        var view = new OverlayView(shot.Image, shot.Screen.Scale, mode);
         view.Cancelled += Close;
         view.Finished += Finish;
+        view.RecordingRequested += area => { Close(); RecordingRequested?.Invoke(shot.Screen, area); };
         // Hanya satu area aktif, walau monitornya banyak.
         view.SelectionStarted += () => _overlays.ForEach(o => { if (o.View != view) o.View.ClearSelection(); });
 
         var window = new Window
         {
-            Title = "Jepret: pilih area",
+            Title = mode == OverlayMode.Record ? "Jepret: pilih area rekam" : "Jepret: pilih area",
             Content = view,
             WindowStyle = WindowStyle.None,
             ResizeMode = ResizeMode.NoResize,
@@ -62,12 +66,13 @@ internal sealed class CaptureController(Action<string, string> notify)
         window.Closed += (_, _) => Close();
 
         var hwnd = new WindowInteropHelper(window).EnsureHandle();
+        CaptureShield.Protect(hwnd);
         // Sembunyikan sampai gambar pertama siap, supaya layar tidak berkedip hitam.
         int on = 1, off = 0;
         _ = Native.DwmSetWindowAttribute(hwnd, Native.DWMWA_TRANSITIONS_FORCEDISABLED, ref on, sizeof(int));
         _ = Native.DwmSetWindowAttribute(hwnd, Native.DWMWA_CLOAK, ref on, sizeof(int));
         window.ContentRendered += (_, _) => _ = Native.DwmSetWindowAttribute(hwnd, Native.DWMWA_CLOAK, ref off, sizeof(int));
-        Native.MoveWindow(hwnd, shot.Bounds);
+        Native.MoveWindow(hwnd, shot.Screen.Bounds);
         window.Show();
         return (window, view);
     }
