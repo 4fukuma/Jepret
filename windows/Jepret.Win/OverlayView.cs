@@ -30,6 +30,8 @@ internal sealed class OverlayView : Canvas
     public event Action? Cancelled;
     /// Area rekam sudah dipilih, dalam piksel monitor ini.
     public event Action<Int32Rect>? RecordingRequested;
+    /// Mode rekam: area pilihan atau pilihan kamera berubah. null = belum ada area.
+    public event Action<Rect?>? RecordAreaChanged;
     /// Pilihan area baru dimulai di monitor ini.
     public event Action? SelectionStarted;
 
@@ -478,6 +480,7 @@ internal sealed class OverlayView : Canvas
             if (modifiers != ModifierKeys.None) return false;
             if (key == Key.Escape) Cancel();
             else if (key == Key.Enter) StartRecording();
+            else if (key == Key.C) ToggleCamera();
             else return false;
             return true;
         }
@@ -551,6 +554,13 @@ internal sealed class OverlayView : Canvas
         if (RenderSelection() is { } image) Finished?.Invoke(image, action);
     }
 
+    public void ToggleCamera()
+    {
+        (_bar as RecordBar)?.Change(s => s with { RecordCamera = !s.RecordCamera },
+            s => s.RecordCamera ? "Kamera nyala: gelembung muka ikut terekam" : "Kamera mati");
+        LayoutToolbar();
+    }
+
     public void StartRecording()
     {
         if (Selection is not { } r) return;
@@ -578,6 +588,7 @@ internal sealed class OverlayView : Canvas
     /// Di bawah area, rata kanan. Tidak muat → di atas area. Tidak muat juga → di dalam area.
     private void LayoutToolbar()
     {
+        if (_mode == OverlayMode.Record) RecordAreaChanged?.Invoke(Selection);
         if (Selection is not { } sel || _drag is Drag.Creating)
         {
             _bar.Visibility = Visibility.Collapsed;

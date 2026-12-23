@@ -8,7 +8,8 @@ internal sealed class HotKeys : IDisposable
 {
     public const uint PrintScreen = 0x2C, Nine = 0x39;
 
-    private readonly HwndSource _source = new(new HwndSourceParameters("JepretHotKey") { ParentWindow = -3 /* message-only */ });
+    // WindowStyle 0: bawaannya WS_VISIBLE, dan jendela yang "terlihat" kebagian fokus saat overlay ditutup.
+    private readonly HwndSource _source = new(new HwndSourceParameters("JepretHotKey") { ParentWindow = -3 /* message-only */, WindowStyle = 0 });
     private readonly Dictionary<int, Action> _actions = [];
 
     public HotKeys() => _source.AddHook(OnMessage);

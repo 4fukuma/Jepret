@@ -17,6 +17,10 @@ internal static class Program
         if (args.Length >= 4 && args[0] == "--record-test")
             return RecordTest.Run(args[1..]) ? 0 : 1;
 
+        // `Jepret.exe --facecam-test <folder>`: gelembung kamera ikut terekam, jendela Jepret lain tidak? → <folder>/tes-kamera.txt
+        if (args.Length >= 2 && args[0] == "--facecam-test")
+            return FaceCamTest.Run(args[1]) ? 0 : 1;
+
         // Jepret sudah jalan → minta yang lama membuka panelnya (berguna kalau ikon tersembunyi di balik ^).
         using var single = SingleInstance.TryAcquire();
         if (single is null) return 0;

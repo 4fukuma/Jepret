@@ -9,7 +9,7 @@ public enum IconKind
 {
     Viewfinder, Tray, Record, Stop, Person, WaveMic, Gear, Power, Film,
     Cursor, Pencil, Line, Arrow, Box, Marker, Text, EyeSlash, Drop, Grid, Solid, Undo, Copy, Save, Close,
-    Speaker, SpeakerOff, Mic, SpeakerMic,
+    Speaker, SpeakerOff, Mic, SpeakerMic, Video, VideoOff,
 }
 
 /// Ikon vektor gambar sendiri di kanvas 24×24 (SF Symbols versi Mac tidak boleh dipakai di Windows).
@@ -73,6 +73,10 @@ internal static class IconArt
         [IconKind.SpeakerOff] = new(Parse("M15.5,9.2 L21.1,14.8 M21.1,9.2 L15.5,14.8"), 1.9, Parse("M2.5,9 H6.8 L12,4.5 V19.5 L6.8,15 H2.5 Z")),
         [IconKind.Mic] = new(Parse("M5.5,11.5 A6.5,6.5 0 0 0 18.5,11.5 M12,18 V21.3 M8.6,21.3 H15.4"), 1.9,
             Parse("M12,2.5 A3.4,3.4 0 0 1 15.4,5.9 V11.3 A3.4,3.4 0 0 1 8.6,11.3 V5.9 A3.4,3.4 0 0 1 12,2.5 Z")),
+        [IconKind.Video] = new(null, 0, Parse(
+            "M4.5,6 H13 A2.5,2.5 0 0 1 15.5,8.5 V15.5 A2.5,2.5 0 0 1 13,18 H4.5 A2.5,2.5 0 0 1 2,15.5 V8.5 A2.5,2.5 0 0 1 4.5,6 Z M17,10.4 L22,7 V17 L17,13.6 Z")),
+        [IconKind.VideoOff] = new(Parse(
+            "M4.5,6.5 H13 A2,2 0 0 1 15,8.5 V15.5 A2,2 0 0 1 13,17.5 H4.5 A2,2 0 0 1 2.5,15.5 V8.5 A2,2 0 0 1 4.5,6.5 Z M17.6,10.7 L21.5,8 V16 L17.6,13.3 M4,21 L18.5,3"), 1.8, null),
         [IconKind.SpeakerMic] = new(Parse("M12.6,11.4 A5,5 0 0 0 22.6,11.4 M17.6,16.6 V20 M14.6,20 H20.6"), 2,
             Parse("M0.6,9 H3.6 L9.6,4.2 V19.8 L3.6,15 H0.6 Z M17.6,3 A2.7,2.7 0 0 1 20.3,5.7 V11 A2.7,2.7 0 0 1 14.9,11 V5.7 A2.7,2.7 0 0 1 17.6,3 Z")),
     };

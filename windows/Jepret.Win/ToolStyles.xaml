@@ -9,11 +9,12 @@
         <Setter Property="Height" Value="28"/>
         <Setter Property="Margin" Value="1,0"/>
         <Setter Property="Foreground" Value="#EBEBEB"/>
+        <Setter Property="Background" Value="Transparent"/>
         <Setter Property="AutomationProperties.Name" Value="{Binding ToolTip, RelativeSource={RelativeSource Self}}"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="j:ToolButton">
-                    <Border x:Name="Box" CornerRadius="5" Background="Transparent">
+                    <Border x:Name="Box" CornerRadius="5" Background="{TemplateBinding Background}">
                         <j:IconView Width="{TemplateBinding IconSize}" Height="{TemplateBinding IconSize}"
                                     Kind="{TemplateBinding Kind}" Brush="{TemplateBinding Foreground}"/>
                     </Border>

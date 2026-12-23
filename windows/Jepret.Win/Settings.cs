@@ -14,6 +14,9 @@ internal sealed record Settings
     public RecordQuality RecordQuality { get; init; } = RecordQuality.Hemat;
     public RecordAudio RecordAudio { get; init; } = RecordAudio.System;
     public int RecordFps { get; init; } = 30;
+    /// Gelembung muka tampil dan ikut terekam.
+    public bool RecordCamera { get; init; }
+    public FaceSize FaceSize { get; init; } = FaceSize.Sedang;
 
     private static readonly string FilePath =
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Jepret", "settings.json");
@@ -21,11 +24,15 @@ internal sealed record Settings
 
     public static Settings Current { get; private set; } = Load();
 
+    /// Dimatikan oleh flag uji supaya pilihan pemakai tidak berubah.
+    public static bool Remember { get; set; } = true;
+
     public static void Update(Func<Settings, Settings> change)
     {
         var next = change(Current);
         if (next == Current) return;
         Current = next;
+        if (!Remember) return;
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);

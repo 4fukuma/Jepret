@@ -11,6 +11,10 @@ internal sealed class CaptureController(Action<string, string> notify)
 {
     /// Area untuk direkam sudah dipilih; overlay sudah ditutup.
     public event Action<ScreenInfo, Int32Rect>? RecordingRequested;
+    /// Area rekam sedang diatur, dalam piksel monitornya. null = belum ada area.
+    public event Action<ScreenInfo, Rect?>? RecordAreaChanged;
+    /// Overlay ditutup tanpa hasil.
+    public event Action? Cancelled;
 
     private readonly List<(Window Window, OverlayView View)> _overlays = [];
 
@@ -45,7 +49,8 @@ internal sealed class CaptureController(Action<string, string> notify)
     private (Window Window, OverlayView View) Open(Shot shot, OverlayMode mode)
     {
         var view = new OverlayView(shot.Image, shot.Screen.Scale, mode);
-        view.Cancelled += Close;
+        view.Cancelled += Cancel;
+        view.RecordAreaChanged += area => RecordAreaChanged?.Invoke(shot.Screen, area);
         view.Finished += Finish;
         view.RecordingRequested += area => { Close(); RecordingRequested?.Invoke(shot.Screen, area); };
         // Hanya satu area aktif, walau monitornya banyak.
@@ -63,7 +68,7 @@ internal sealed class CaptureController(Action<string, string> notify)
             ShowActivated = false,
             Topmost = true,
         };
-        window.Closed += (_, _) => Close();
+        window.Closed += (_, _) => Cancel();
 
         var hwnd = new WindowInteropHelper(window).EnsureHandle();
         CaptureShield.Protect(hwnd);
@@ -87,6 +92,13 @@ internal sealed class CaptureController(Action<string, string> notify)
         }
         Close();
         if (!Output.Copy(image)) notify("Gagal menyalin", "Clipboard sedang dipakai aplikasi lain. Coba ambil screenshot lagi.");
+    }
+
+    public void Cancel()
+    {
+        if (_overlays.Count == 0) return;
+        Close();
+        Cancelled?.Invoke();
     }
 
     private void Close()

@@ -64,9 +64,11 @@ internal sealed class JepretApp : Application
         switch (action)
         {
             case PanelAction.Shot: await Task.Delay(200); _capture?.Start(OverlayMode.Screenshot); break; // beri waktu panel hilang dari layar
-            case PanelAction.Record: await Task.Delay(200); _record?.Toggle(); break;
-            // Diisi di tahap 4; sementara jujur bilang belum ada.
-            case PanelAction.RecordFace: _tray?.Notify("Layar + muka belum tersedia", "Menyusul di tahap 4."); break;
+            case PanelAction.Record or PanelAction.RecordFace:
+                if (_record?.Since is null) Settings.Update(s => s with { RecordCamera = action == PanelAction.RecordFace });
+                await Task.Delay(200);
+                _record?.Toggle();
+                break;
             case PanelAction.OpenRecordings: Open(Directory.CreateDirectory(Recorder.Folder).FullName); break;
             case PanelAction.Quit: Shutdown(); break;
         }

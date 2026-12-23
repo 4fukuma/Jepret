@@ -11,6 +11,8 @@ internal sealed class RecordingFrame
     private const double Gap = 3, Thickness = 2;
     private readonly Window _window;
 
+    public nint Handle => new WindowInteropHelper(_window).Handle;
+
     /// `area` = piksel relatif ke monitor.
     public RecordingFrame(ScreenInfo screen, Int32Rect area)
     {

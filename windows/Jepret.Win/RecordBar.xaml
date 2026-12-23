@@ -44,6 +44,7 @@
     <Border CornerRadius="9" Background="#F01F1F1F" BorderBrush="#1FFFFFFF" BorderThickness="1" Padding="5,4">
         <StackPanel Orientation="Horizontal">
             <j:ToolButton x:Name="AudioButton" Width="32" IconSize="18"/>
+            <j:ToolButton x:Name="CameraButton" Width="32" IconSize="18"/>
             <Button x:Name="QualityButton" Style="{StaticResource TextButton}" Width="62"/>
             <Button x:Name="FpsButton" Style="{StaticResource TextButton}" Width="46"
                     ToolTip="Frame per detik: 30 (hemat) atau 60 (lebih halus, ±1,5× lebih besar). Klik untuk ganti"/>

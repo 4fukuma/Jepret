@@ -4,6 +4,9 @@ internal enum RecordQuality { Hemat, Standar }
 
 internal enum RecordAudio { None, System, SystemMic, Mic }
 
+/// Ukuran gelembung kamera.
+internal enum FaceSize { Kecil, Sedang, Besar }
+
 internal static class RecordOptions
 {
     public static string Hint(this RecordQuality quality) => quality switch
@@ -42,6 +45,9 @@ internal static class RecordOptions
         RecordAudio.SystemMic => IconKind.SpeakerMic,
         _ => IconKind.Mic,
     };
+
+    /// Garis tengah gelembung, sebelum skala layar.
+    public static double Points(this FaceSize size) => size switch { FaceSize.Kecil => 140, FaceSize.Sedang => 200, _ => 280 };
 
     public static T Next<T>(this T value) where T : struct, Enum
     {

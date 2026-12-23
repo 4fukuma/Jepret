@@ -24,6 +24,7 @@ internal static class SelfTest
         path = Path.GetFullPath(path);
         _base = Path.Combine(Path.GetDirectoryName(path)!, Path.GetFileNameWithoutExtension(path));
         var ok = true;
+        Settings.Remember = false;
         try
         {
             foreach (var scale in new[] { 1.0, 1.5, 2.0 }) Drawing(scale, scale == 2 ? path : null);
@@ -32,6 +33,7 @@ internal static class SelfTest
             ClipboardFormats();
             RecordMode();
             RecordSizes();
+            FaceBubble();
             SoundMix();
             Log("SELFTEST OK");
         }
@@ -402,6 +404,12 @@ internal static class SelfTest
         Check(!view.HandleKey(Key.P, ModifierKeys.None) && view.Tool == Tool.Select, "pintasan alat coret aktif di mode rekam");
         DragFrom(view, new(500, 300), new(510, 320));
         view.HandleKey(Key.Enter, ModifierKeys.None);
+        Settings.Update(s => s with { RecordCamera = false });
+        var areas = new List<Rect?>();
+        view.RecordAreaChanged += areas.Add;
+        Check(view.HandleKey(Key.C, ModifierKeys.None) && Settings.Current.RecordCamera && areas is [{ X: 350, Y: 170 }], "C tidak menyalakan kamera");
+        view.HandleKey(Key.C, ModifierKeys.None);
+        Check(!Settings.Current.RecordCamera, "C kedua tidak mematikan kamera");
         Check(requested is [{ X: 350, Y: 170, Width: 1000, Height: 560 }], $"area rekam: {string.Join(' ', requested)}");
 
         view.UpdateLayout();
@@ -409,10 +417,83 @@ internal static class SelfTest
         Check(bar.Visibility == Visibility.Visible
             && new Rect(view.RenderSize).Contains(bar.TransformToAncestor(view).TransformBounds(new Rect(bar.RenderSize))), "bar rekam tidak terlihat utuh");
 
+        Settings.Update(s => s with { RecordCamera = true });
         var example = View(desk, scale, OverlayMode.Record);
         DragFrom(example, new(340, 150), new(1340, 710));
-        Save(Screen(example, desk, scale), "rekam");
+        // Muka contoh: siluet, bukan foto orang.
+        var face = Paint(480, 480, dc =>
+        {
+            dc.DrawRectangle(new LinearGradientBrush(Color.FromRgb(0x6F, 0x8F, 0xB8), Color.FromRgb(0xC9, 0xD6, 0xE4), 90), null, new Rect(0, 0, 480, 480));
+            dc.DrawEllipse(new SolidColorBrush(Color.FromRgb(0x2E, 0x3F, 0x5C)), null, new Point(240, 480), 170, 170);
+            dc.DrawEllipse(new SolidColorBrush(Color.FromRgb(0xE7, 0xBE, 0x9C)), null, new Point(240, 215), 88, 104);
+        });
+        var pixels = new byte[480 * 480 * 4];
+        face.CopyPixels(pixels, 480 * 4, 0);
+        var bubble = new BubbleView();
+        var place = FaceCam.Place(new ScreenInfo(0, new Native.RECT { Right = 1720, Bottom = 960 }, scale), new Rect(340, 150, 1000, 560), FaceSize.Sedang);
+        var box = new Rect(place.Left - BubbleView.Shade * scale, place.Top - BubbleView.Shade * scale, place.Width + 2 * BubbleView.Shade * scale, place.Height + 2 * BubbleView.Shade * scale);
+        bubble.Measure(new Size(box.Width / scale, box.Height / scale));
+        bubble.Arrange(new Rect(bubble.DesiredSize) { Width = box.Width / scale, Height = box.Height / scale });
+        bubble.ShowFrame(pixels, 480, 480);
+        bubble.UpdateLayout();
+        var picture = Rasterize(bubble, (int)box.Width, (int)box.Height, 96 * scale);
+        var background = Screen(example, desk, scale);
+        Save(Paint(1720, 960, dc =>
+        {
+            dc.DrawImage(background, new Rect(0, 0, 1720, 960));
+            dc.DrawImage(picture, box);
+        }), "rekam");
         Log("MODE REKAM OK");
+    }
+
+    /// Gelembung muka dengan gambar buatan. Kamera aslinya diuji lewat --facecam-test.
+    private static void FaceBubble()
+    {
+        // 320×180: pinggir hijau harus terpotong, merah di kiri dan biru di kanan harus bertukar.
+        var pixels = new byte[320 * 180 * 4];
+        for (var i = 0; i < 320 * 180; i++) pixels[i * 4 + (i % 320) switch { < 68 or >= 252 => 1, < 160 => 2, _ => 0 }] = 255;
+        foreach (var scale in new[] { 1.0, 1.5, 2.0 })
+        {
+            var bubble = new BubbleView();
+            const double size = 200 + 2 * BubbleView.Shade, middle = size / 2;
+            bubble.Measure(new Size(size, size));
+            bubble.Arrange(new Rect(0, 0, size, size));
+            bubble.ShowFrame(pixels, 320, 180);
+            bubble.UpdateLayout();
+            var image = Rasterize(bubble, (int)(size * scale), (int)(size * scale), 96 * scale);
+            Color Pixel(double x, double y) => At(image, x * scale, y * scale);
+            Check(Near(Pixel(middle - 50, middle), Colors.Blue) && Near(Pixel(middle + 50, middle), Colors.Red), $"gelembung {scale * 100:0}% tidak dicerminkan");
+            Check(Near(Pixel(middle - 94, middle), Colors.Blue, 8) && Near(Pixel(middle + 94, middle), Colors.Red, 8), $"gelembung {scale * 100:0}% bukan potongan tengah");
+            for (var a = 0.0; a < 6.28; a += 0.1)
+                Check(Pixel(middle + 98.5 * Math.Cos(a), middle + 98.5 * Math.Sin(a)) is { R: > 200, G: > 200, B: > 200, A: > 250 }, $"cincin gelembung {scale * 100:0}% putus di sudut {a:0.0}");
+            Check(Pixel(3, 3).A == 0, "sudut gelembung tidak tembus pandang");
+            Check(VisualTreeHelper.HitTest(bubble, new Point(middle, middle + 99)) is not null && VisualTreeHelper.HitTest(bubble, new Point(middle, middle + 101)) is null, "bayangan gelembung ikut bisa diklik");
+        }
+
+        // Pesan kamera bermasalah harus muat di ukuran terkecil: tidak ada teks yang menyentuh cincin.
+        foreach (var problem in Enum.GetValues<CameraProblem>())
+        {
+            var (text, icon) = FaceCam.Message(problem);
+            var bubble = new BubbleView();
+            const double size = 140 + 2 * BubbleView.Shade;
+            bubble.Measure(new Size(size, size));
+            bubble.Arrange(new Rect(0, 0, size, size));
+            bubble.ShowMessage(text, icon);
+            bubble.UpdateLayout();
+            var image = Rasterize(bubble, (int)size * 2, (int)size * 2, 192);
+            Save(image, $"kamera-{problem}".ToLowerInvariant());
+            for (var a = 0.0; a < 6.28; a += 0.02)
+                Check(Near(At(image, size + 2 * 63 * Math.Cos(a), size + 2 * 63 * Math.Sin(a)), At(image, size, size - 2 * 62)), $"pesan \"{text}\" menyentuh cincin");
+        }
+
+        var screen = new ScreenInfo(0, new Native.RECT { Left = -1920, Top = 100, Right = 0, Bottom = 1180 }, 1.5);
+        var placed = FaceCam.Place(screen, new Rect(100, 200, 1200, 700), FaceSize.Sedang);
+        Check(placed is { Left: -1784, Top: 664, Width: 300, Height: 300 }, $"posisi gelembung: {placed.Left},{placed.Top} {placed.Width}×{placed.Height}");
+        var grown = FaceCam.Resize(screen, placed, FaceSize.Besar);
+        Check(grown is { Left: -1844, Top: 604, Width: 420, Height: 420 }, $"ganti ukuran tidak dari titik tengah: {grown.Left},{grown.Top}");
+        var corner = FaceCam.Place(screen, new Rect(1900, 0, 20, 20), FaceSize.Besar);
+        Check(corner is { Right: 0, Top: 100 }, $"gelembung keluar layar: {corner.Left},{corner.Top}");
+        Log("GELEMBUNG OK: cermin, potongan tengah, cincin, posisi");
     }
 
     private static void RecordSizes()

@@ -7,6 +7,7 @@ internal static class Native
 {
     public const int WM_CONTEXTMENU = 0x007B;
     public const int WM_SETTINGCHANGE = 0x001A;
+    public const int WM_MOUSEACTIVATE = 0x0021, MA_NOACTIVATE = 3;
     public const int WM_APP = 0x8000;
     public const int NIN_SELECT = 0x0400;
     public const int NIN_KEYSELECT = 0x0401;
@@ -16,6 +17,7 @@ internal static class Native
     public const uint NOTIFYICON_VERSION_4 = 4;
 
     public const uint SWP_NOSIZE = 0x0001, SWP_NOZORDER = 0x0004, SWP_NOACTIVATE = 0x0010;
+    public const nint HWND_TOPMOST = -1;
     public const uint MONITOR_DEFAULTTONEAREST = 2;
     public const int SM_CXSMICON = 49;
     public const int ASFW_ANY = -1;
@@ -97,12 +99,17 @@ internal static class Native
     public static extern bool SetWindowPos(nint hwnd, nint after, int x, int y, int width, int height, uint flags);
 
     /// Dua langkah: pindah dulu ke monitor tujuan supaya WPF memakai DPI-nya, baru ukuran + posisi akhir.
-    public static void MoveWindow(nint hwnd, RECT bounds)
+    /// `raise` = sekalian naik ke atas semua jendela topmost lain.
+    public static void MoveWindow(nint hwnd, RECT bounds, bool raise = false)
     {
-        const uint flags = SWP_NOZORDER | SWP_NOACTIVATE;
-        SetWindowPos(hwnd, 0, bounds.Left, bounds.Top, 0, 0, flags | SWP_NOSIZE);
-        SetWindowPos(hwnd, 0, bounds.Left, bounds.Top, bounds.Width, bounds.Height, flags);
+        var flags = SWP_NOACTIVATE | (raise ? 0 : SWP_NOZORDER);
+        SetWindowPos(hwnd, HWND_TOPMOST, bounds.Left, bounds.Top, 0, 0, flags | SWP_NOSIZE);
+        SetWindowPos(hwnd, HWND_TOPMOST, bounds.Left, bounds.Top, bounds.Width, bounds.Height, flags);
     }
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool GetWindowRect(nint hwnd, out RECT rect);
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -186,7 +193,7 @@ internal static class Native
 
     public const int GWL_EXSTYLE = -20;
     public const nint WS_EX_TRANSPARENT = 0x20, WS_EX_TOOLWINDOW = 0x80, WS_EX_NOACTIVATE = 0x08000000;
-    public const uint WDA_EXCLUDEFROMCAPTURE = 0x11;
+    public const uint WDA_NONE = 0, WDA_EXCLUDEFROMCAPTURE = 0x11;
 
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
     public static extern nint GetWindowLongPtr(nint hwnd, int index);

@@ -13,6 +13,7 @@ internal sealed class RecordController
     private readonly DispatcherTimer _clock = new() { Interval = TimeSpan.FromSeconds(1) };
     private Recorder? _recorder;
     private RecordingFrame? _frame;
+    private readonly FaceCam _face;
     private bool _starting;
     /// Rekaman terakhir yang sedang ditutup file-nya.
     private Task<string>? _saving;
@@ -20,13 +21,22 @@ internal sealed class RecordController
     public RecordController(CaptureController capture, TrayIcon tray, Action<string> open)
     {
         (_capture, _tray, _open) = (capture, tray, open);
+        _face = new FaceCam(() =>
+        {
+            // Overlay menutupi seluruh layar, termasuk jendela Pengaturan.
+            _capture.Cancel();
+            _open("ms-settings:privacy-webcam");
+        });
         _capture.RecordingRequested += Begin;
+        _capture.RecordAreaChanged += PlaceFace;
+        _capture.Cancelled += () => { if (!Busy) _face.Hide(); };
         _clock.Tick += (_, _) => ShowClock();
         // Pengecekan encoder makan waktu; siapkan sebelum bar rekam dibuka.
         _ = Task.Run(() => Mp4Writer.HevcUsable);
     }
 
     public DateTime? Since => _recorder?.StartedAt;
+    private bool Busy => _starting || _recorder is not null;
 
     /// Hotkey/kartu panel: mulai pilih area, atau berhenti kalau sedang merekam.
     public void Toggle()
@@ -35,9 +45,17 @@ internal sealed class RecordController
         else if (!_starting) _capture.Start(OverlayMode.Record);
     }
 
+    /// Gelembung kamera muncul/mengikuti area selama pilihan kamera nyala.
+    private void PlaceFace(ScreenInfo screen, Rect? area)
+    {
+        if (Busy) return;
+        if (!Settings.Current.RecordCamera) _face.Hide();
+        else if (area is { } a) _face.Follow(screen, a);
+    }
+
     private async void Begin(ScreenInfo screen, Int32Rect area)
     {
-        if (_starting || _recorder is not null) return;
+        if (Busy) return;
         _starting = true;
         CaptureShield.Active = true;
         try
@@ -66,7 +84,11 @@ internal sealed class RecordController
         finally
         {
             _starting = false;
-            if (_recorder is null) CaptureShield.Active = false;
+            if (_recorder is null)
+            {
+                CaptureShield.Active = false;
+                _face.Hide();
+            }
         }
     }
 
@@ -78,10 +100,11 @@ internal sealed class RecordController
     private async void Stop()
     {
         if (_recorder is not { } recorder) return;
+        // Berhenti dulu baru gelembungnya ditutup, supaya tetap ada sampai frame terakhir.
+        _saving = recorder.StopAsync();
         HideUi();
         try
         {
-            _saving = recorder.StopAsync();
             var path = await _saving;
             if (recorder.Warning is { } warning) _tray.Notify("Rekaman berhenti sendiri", $"{warning} Yang sudah terekam tetap tersimpan.");
             if (!Output.CopyFile(path)) _tray.Notify("Rekaman tersimpan, tapi gagal disalin", "Clipboard sedang dipakai aplikasi lain.");
@@ -99,6 +122,7 @@ internal sealed class RecordController
         _clock.Stop();
         _frame?.Close();
         _frame = null;
+        _face.Hide();
         _tray.ShowRecording(null);
         CaptureShield.Active = false;
     }
@@ -108,8 +132,8 @@ internal sealed class RecordController
     {
         if (_recorder is { } recorder)
         {
-            HideUi();
             _saving = recorder.StopAsync();
+            HideUi();
         }
         try { _saving?.Wait(TimeSpan.FromSeconds(10)); }
         catch (AggregateException) { }
