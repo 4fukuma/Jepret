@@ -149,6 +149,12 @@ MainActor.assumeIsolated {
         NSApplication.shared.run()
     }
 
+    // `--panel-snapshot <out.png>`: render panel kartu menu bar (+ varian -rekam/-terdeteksi) tanpa menu bar.
+    if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--panel-snapshot" {
+        NSApplication.shared.setActivationPolicy(.prohibited)
+        exit(ControlPanel.snapshot(to: URL(fileURLWithPath: CommandLine.arguments[2])) ? 0 : 1)
+    }
+
     if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--float-snapshot" {
         NSApplication.shared.setActivationPolicy(.prohibited)
         MeetingFloat().snapshot(to: URL(fileURLWithPath: CommandLine.arguments[2]))

@@ -22,56 +22,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var helpHotKey: HotKey?
     private var helpBusy = false
     private var loginItem: NSMenuItem!
+    private let panel = ControlPanel()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         showIdleIcon()
 
+        // Klik ikon = panel kartu; menu ini hanya pengaturan (tombol Pengaturan di panel / klik kanan ikon).
         menu = NSMenu()
         menu.delegate = self
-        let shot = NSMenuItem(title: "Ambil screenshot", action: #selector(takeShot), keyEquivalent: "9")
-        shot.keyEquivalentModifierMask = [.command]
-        shot.target = self
-        menu.addItem(shot)
-        let rec = NSMenuItem(title: "Rekam layar", action: #selector(startRecord), keyEquivalent: "9")
-        rec.keyEquivalentModifierMask = [.command, .shift]
-        rec.target = self
-        menu.addItem(rec)
-        let folder = NSMenuItem(title: "Buka folder rekaman", action: #selector(openRecordings), keyEquivalent: "")
-        folder.target = self
-        menu.addItem(folder)
-        menu.addItem(.separator())
-        let meet = NSMenuItem(title: "Rekam meeting + rangkum", action: #selector(toggleMeeting), keyEquivalent: "0")
-        meet.keyEquivalentModifierMask = [.command, .shift]
-        meet.target = self
-        menu.addItem(meet)
-        screenItem = NSMenuItem(title: "Rekam layar juga", action: #selector(toggleMeetingScreen), keyEquivalent: "")
-        screenItem.target = self
-        screenItem.toolTip = "Saat rekam meeting, tampilan utama ikut direkam ke layar.mp4 + gambar kunci untuk rangkuman Claude"
-        menu.addItem(screenItem)
-        for (title, sel) in [("Proses ulang meeting…", #selector(reprocessMeeting)),
-                             ("Buka folder meeting", #selector(openMeetings)),
-                             ("Atur API key Anthropic…", #selector(setAPIKey))] {
-            let item = NSMenuItem(title: title, action: sel, keyEquivalent: "")
+        func add(_ title: String, _ symbol: String, _ action: Selector?) -> NSMenuItem {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
             item.target = self
+            item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
             menu.addItem(item)
+            return item
         }
-        let mic = NSMenuItem(title: "Penjaga Mic", action: nil, keyEquivalent: "")
+        let header = NSMenuItem.sectionHeader(title: "Meeting")
+        menu.addItem(header)
+        screenItem = add("Rekam layar juga saat meeting", "rectangle.on.rectangle", #selector(toggleMeetingScreen))
+        screenItem.toolTip = "Saat rekam meeting, tampilan utama ikut direkam ke layar.mp4 + gambar kunci untuk rangkuman Claude"
+        floatItem = add("Tombol meeting melayang", "rectangle.portrait.righthalf.filled", #selector(toggleFloat))
+        _ = add("Proses ulang meeting…", "arrow.clockwise", #selector(reprocessMeeting))
+        _ = add("Atur API key Anthropic…", "key", #selector(setAPIKey))
+        menu.addItem(.separator())
+        menu.addItem(NSMenuItem.sectionHeader(title: "Umum"))
+        let mic = add("Penjaga Mic", "shield.lefthalf.filled", nil)
         mic.submenu = micMenu
-        menu.addItem(mic)
-        floatItem = NSMenuItem(title: "Tombol meeting melayang", action: #selector(toggleFloat), keyEquivalent: "")
-        floatItem.target = self
-        menu.addItem(floatItem)
+        loginItem = add("Buka saat login", "power.circle", #selector(toggleLogin))
+        _ = add("Perbaiki izin Rekam Layar…", "lock.shield", #selector(openPermission))
         menu.addItem(.separator())
-        loginItem = NSMenuItem(title: "Buka saat login", action: #selector(toggleLogin), keyEquivalent: "")
-        loginItem.target = self
-        menu.addItem(loginItem)
-        let perm = NSMenuItem(title: "Perbaiki izin Rekam Layar…", action: #selector(openPermission), keyEquivalent: "")
-        perm.target = self
-        menu.addItem(perm)
-        menu.addItem(.separator())
-        menu.addItem(NSMenuItem(title: "Keluar Jepret", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
-        statusItem.menu = menu
+        let quit = NSMenuItem(title: "Keluar Jepret", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        quit.image = NSImage(systemSymbolName: "power", accessibilityDescription: nil)
+        menu.addItem(quit)
+        panel.settingsMenu = menu
+        panel.state = { [weak self] in self?.panelState() ?? ControlPanel.State() }
+        panel.onAction = { [weak self] action in self?.panelAction(action) }
+        showIdle()
 
         // ⌘9 = shortcut Lightshot di Mac ini (dibaca dari pengaturannya), jadi kebiasaan lama tetap jalan.
         hotKey = HotKey(keyCode: UInt32(kVK_ANSI_9), modifiers: UInt32(cmdKey)) { [weak self] in
@@ -184,6 +171,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func toggleMeetingScreen() { Meeting.recordScreen.toggle() }
 
+    // MARK: - Panel kartu
+
+    /// Klik kiri = panel kartu; klik kanan / Ctrl-klik = menu pengaturan.
+    @objc private func statusClicked() {
+        let event = NSApp.currentEvent
+        if event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true {
+            panel.close()
+            statusItem.menu = menu
+            statusItem.button?.performClick(nil)
+            statusItem.menu = nil
+            return
+        }
+        panel.toggle(below: statusItem.button)
+    }
+
+    private func panelState() -> ControlPanel.State {
+        var s = ControlPanel.State()
+        s.screenSince = capture.recorder.isRecording ? (capture.recorder.startedAt ?? Date()) : nil
+        s.meetingSince = meeting.isRecording ? (meeting.startedAt ?? Date()) : nil
+        if meetingBusy {
+            let t = statusItem.button?.title.trimmingCharacters(in: .whitespaces) ?? ""
+            s.meetingBusy = "Memproses: " + (t.isEmpty ? "…" : t)
+        }
+        s.meetingDetected = MeetingFloat.enabled && meetingFloat.meetingOn
+        if !MicGuardSettings.enabled {
+            (s.micLine, s.micTone) = ("Mati", .off)
+        } else if micGuard.isActive {
+            let lit = micGuard.isShowing ? "cahaya menyala" : "sepi"
+            (s.micLine, s.micTone) = ("Mic dibuka: \(micGuard.users.joined(separator: ", ")), \(lit)", .warn)
+        }
+        return s
+    }
+
+    private func panelAction(_ action: ControlPanel.Action) {
+        switch action {
+        case .shot: takeShot()
+        case .record, .recordFace:
+            if capture.recorder.isRecording { stopRecord(); return }
+            RecordSettings.camera = action == .recordFace
+            startRecord()
+        case .meeting: toggleMeeting()
+        case .openRecordings: openRecordings()
+        case .openMeetings: openMeetings()
+        case .quit: NSApp.terminate(nil)
+        }
+    }
+
     @objc private func takeShot() {
         // Beri waktu menu menutup supaya tidak ikut terekam.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.capture.start() }
@@ -226,9 +260,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func showRecording(symbol: String, tip: String, stop: Selector, startedAt: @escaping () -> Date?) {
         recordTimer?.invalidate()
         self.startedAt = startedAt
+        panel.close()
         statusItem.menu = nil
         statusItem.button?.target = self
         statusItem.button?.action = stop
+        statusItem.button?.sendAction(on: [.leftMouseUp])
         statusItem.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: tip)?
             .withSymbolConfiguration(.init(paletteColors: [.systemRed]))
         statusItem.button?.imagePosition = .imageLeading
@@ -242,9 +278,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func showIdle() {
         recordTimer?.invalidate()
         recordTimer = nil
-        statusItem.menu = menu
-        statusItem.button?.action = nil
-        statusItem.button?.toolTip = nil
+        statusItem.menu = nil
+        statusItem.button?.target = self
+        statusItem.button?.action = #selector(statusClicked)
+        statusItem.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        statusItem.button?.toolTip = "Jepret: klik untuk panel, klik kanan untuk pengaturan"
         showIdleIcon()
     }
 

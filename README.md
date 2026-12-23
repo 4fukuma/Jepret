@@ -3,6 +3,10 @@
 Pengganti Lightshot untuk Mac Apple Silicon. Native Swift/AppKit, tanpa upload ke internet.
 
 ## Pakai
+- **Klik ikon Jepret di menu bar** → panel 4 kartu berikon: **Screenshot** (⌘9), **Rekam layar** (⇧⌘9), **Layar + muka** (rekam layar dengan gelembung kamera), **Rekam meeting + rangkum** (⇧⌘0). Di bawahnya status Penjaga Mic + meeting dan tombol Folder rekaman / Folder meeting. Esc atau klik di luar = tutup.
+- **Pengaturan** (tombol di panel, atau klik kanan ikon): rekam layar saat meeting, tombol meeting melayang, proses ulang meeting, API key, Penjaga Mic, buka saat login, perbaiki izin.
+- Saat merekam, klik ikon merah + timer tetap = berhenti (seperti dulu).
+- Uji tampilan tanpa menu bar: `Jepret --panel-snapshot <out.png>` (+ `-rekam.png`, `-terdeteksi.png`).
 - **⌘9** (sama seperti Lightshot), atau ikon kamera di menu bar → seret untuk memilih area.
 - Alat: Pilih/geser (V), Pena (P), Garis (L), Panah (A), Kotak (R), Stabilo (M), Teks (T), Sensor (S). Scroll mouse = tebal garis.
 - **Sensor (S)** — tarik kotak di atas data (ID, email, nama PT) untuk menyamarkannya. 3 gaya, pilih lewat tombol kecil di sebelah ikon Sensor atau tekan **S** lagi untuk ganti; pilihan terakhir diingat:
