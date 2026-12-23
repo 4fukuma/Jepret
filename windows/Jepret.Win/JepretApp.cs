@@ -13,6 +13,9 @@ internal sealed class JepretApp : Application
     private readonly SingleInstance _single;
     private TrayIcon? _tray;
     private ControlPanel? _panel;
+    private CaptureController? _capture;
+    private readonly HotKeys _hotKeys = new();
+    private bool _printScreen;
 
     public JepretApp(SingleInstance single)
     {
@@ -29,24 +32,34 @@ internal sealed class JepretApp : Application
     {
         base.OnStartup(e);
         var tray = _tray = new TrayIcon("Jepret: klik untuk panel, klik kanan untuk pengaturan");
-        var panel = _panel = new ControlPanel(() => new PanelState(), SettingsMenu, Run);
+        var panel = _panel = new ControlPanel(State, SettingsMenu, Run);
+        var capture = _capture = new CaptureController(tray.Notify);
         tray.Clicked += () => panel.Toggle(tray.Bounds);
         tray.MenuRequested += ShowTrayMenu;
+        _hotKeys.Add(Native.MOD_CONTROL | Native.MOD_ALT, HotKeys.Nine, capture.Start);
+        if (!PrintScreenWorks() && !Settings.Current.PrintScreenHintShown)
+        {
+            tray.Notify($"Screenshot: {BackupKey}", HotKeys.SnippingToolOwnsPrintScreen()
+                ? "PrtSc masih membuka Snipping Tool. Mau dipakai Jepret? Klik kanan ikon Jepret > Atur tombol PrtSc di Windows, lalu matikan."
+                : "PrtSc sedang dipakai aplikasi lain.");
+            Settings.Update(s => s with { PrintScreenHintShown = true });
+        }
         _single.OnSecondLaunch(() => Dispatcher.BeginInvoke(() => panel.Show(tray.Bounds)));
     }
 
     protected override void OnExit(ExitEventArgs e)
     {
+        _hotKeys.Dispose();
         _tray?.Dispose();
         base.OnExit(e);
     }
 
-    private void Run(PanelAction action)
+    private async void Run(PanelAction action)
     {
         switch (action)
         {
-            // Diisi di tahap 2–4; sementara jujur bilang belum ada.
-            case PanelAction.Shot: _tray?.Notify("Screenshot belum tersedia", "Menyusul di tahap 2."); break;
+            case PanelAction.Shot: await Task.Delay(200); _capture?.Start(); break; // beri waktu panel hilang dari layar
+            // Diisi di tahap 3–4; sementara jujur bilang belum ada.
             case PanelAction.Record: _tray?.Notify("Rekam layar belum tersedia", "Menyusul di tahap 3."); break;
             case PanelAction.RecordFace: _tray?.Notify("Layar + muka belum tersedia", "Menyusul di tahap 4."); break;
             case PanelAction.OpenRecordings: Open(Directory.CreateDirectory(RecordingsFolder).FullName); break;
@@ -55,6 +68,19 @@ internal sealed class JepretApp : Application
     }
 
     private static void Open(string target) => Process.Start(new ProcessStartInfo(target) { UseShellExecute = true })?.Dispose();
+
+    // MARK: - Pintasan
+
+    private const string BackupKey = "Ctrl+Alt+9";
+
+    /// Dicek lagi tiap panel dibuka, jadi labelnya selalu tombol yang benar-benar jalan.
+    private bool PrintScreenWorks()
+    {
+        _printScreen = _printScreen || (_capture is { } capture && _hotKeys.Add(0, HotKeys.PrintScreen, capture.Start));
+        return _printScreen && !HotKeys.SnippingToolOwnsPrintScreen();
+    }
+
+    private PanelState State() => new(ShotKey: PrintScreenWorks() ? "PrtSc" : BackupKey);
 
     // MARK: - Pengaturan
 

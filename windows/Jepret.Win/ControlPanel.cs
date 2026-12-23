@@ -125,10 +125,9 @@ internal sealed class ControlPanel(Func<PanelState> state, Func<ContextMenu> set
         x = Math.Clamp(x, work.Left + gap, Math.Max(work.Left + gap, work.Right - width - gap));
         y = Math.Clamp(y, work.Top + gap, Math.Max(work.Top + gap, work.Bottom - height - gap));
 
-        // Pindah dulu ke monitor tujuan supaya WPF memakai DPI yang benar, baru atur ukuran + posisi.
-        var hwnd = new WindowInteropHelper(window).EnsureHandle();
-        const uint flags = Native.SWP_NOZORDER | Native.SWP_NOACTIVATE;
-        Native.SetWindowPos(hwnd, 0, x - margin, y - margin, 0, 0, flags | Native.SWP_NOSIZE);
-        Native.SetWindowPos(hwnd, 0, x - margin, y - margin, width + margin * 2, height + margin * 2, flags);
+        Native.MoveWindow(new WindowInteropHelper(window).EnsureHandle(), new Native.RECT
+        {
+            Left = x - margin, Top = y - margin, Right = x + width + margin, Bottom = y + height + margin,
+        });
     }
 }

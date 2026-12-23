@@ -5,7 +5,7 @@ namespace Jepret;
 public enum PanelAction { Shot, Record, RecordFace, OpenRecordings, Quit }
 
 /// Keadaan yang memengaruhi isi panel.
-public sealed record PanelState(DateTime? ScreenSince = null);
+public sealed record PanelState(DateTime? ScreenSince = null, string ShotKey = "PrtSc");
 
 /// Warna panel, sama dengan PanelColor di versi Mac.
 internal static class PanelColor
@@ -39,7 +39,7 @@ public sealed record CardModel(IconKind Icon, Color Color, string Title, string 
     /// Empat kartu, urut kiri-kanan lalu atas-bawah.
     public static CardModel[] For(PanelState state) =>
     [
-        new(IconKind.Viewfinder, PanelColor.Blue, "Screenshot", "Pilih area, coret, lalu salin", "PrtSc", PanelAction.Shot),
+        new(IconKind.Viewfinder, PanelColor.Blue, "Screenshot", "Pilih area, coret, lalu salin", state.ShotKey, PanelAction.Shot),
         state.ScreenSince is { } since
             ? new(IconKind.Stop, PanelColor.Red, "Berhenti rekam", $"Merekam {Clock(since)}", "Ctrl+Shift+PrtSc", PanelAction.Record, Live: true)
             : new(IconKind.Record, PanelColor.Red, "Rekam layar", "MP4 ringan, tetap HD", "Ctrl+Shift+PrtSc", PanelAction.Record),

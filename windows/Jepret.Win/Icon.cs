@@ -5,7 +5,11 @@ using System.Windows.Media.Imaging;
 
 namespace Jepret;
 
-public enum IconKind { Viewfinder, Tray, Record, Stop, Person, WaveMic, Gear, Power, Film }
+public enum IconKind
+{
+    Viewfinder, Tray, Record, Stop, Person, WaveMic, Gear, Power, Film,
+    Cursor, Pencil, Line, Arrow, Box, Marker, Text, EyeSlash, Drop, Grid, Solid, Undo, Copy, Save, Close,
+}
 
 /// Ikon vektor gambar sendiri di kanvas 24×24 (SF Symbols versi Mac tidak boleh dipakai di Windows).
 internal static class IconArt
@@ -40,6 +44,28 @@ internal static class IconArt
         [IconKind.Film] = new(Parse(
             "M4.5,4 H19.5 A2,2 0 0 1 21.5,6 V18 A2,2 0 0 1 19.5,20 H4.5 A2,2 0 0 1 2.5,18 V6 A2,2 0 0 1 4.5,4 Z " +
             "M7,4 V20 M17,4 V20 M7,12 H17 M2.5,9.3 H7 M2.5,14.7 H7 M17,9.3 H21.5 M17,14.7 H21.5"), 1.7, null),
+
+        // Toolbar screenshot.
+        [IconKind.Cursor] = new(null, 0, Parse("M6,2.5 V19 L10.2,15 L12.9,21 L15.6,19.8 L12.9,13.9 L18.6,13.5 Z")),
+        [IconKind.Pencil] = new(Parse("M4,20 L5.2,15.2 L16,4.4 A2,2 0 0 1 18.8,4.4 L19.6,5.2 A2,2 0 0 1 19.6,8 L8.8,18.8 Z M13.8,6.6 L17.4,10.2"), 1.8, null),
+        [IconKind.Line] = new(Parse("M5,19 L19,5"), 2.2, null),
+        [IconKind.Arrow] = new(Parse("M5,19 L19,5 M9,5 H19 V15"), 2.2, null),
+        [IconKind.Box] = new(Parse("M5,5 H19 A1.5,1.5 0 0 1 20.5,6.5 V17.5 A1.5,1.5 0 0 1 19,19 H5 A1.5,1.5 0 0 1 3.5,17.5 V6.5 A1.5,1.5 0 0 1 5,5 Z"), 2, null),
+        [IconKind.Marker] = new(Parse("M9,13.4 L15.4,4 L20.4,7.4 L14,16.8 Z M9,13.4 L7.4,17 L10.4,19 L14,16.8 M3.5,21.5 H13"), 1.8, null),
+        [IconKind.Text] = new(Parse("M5,7.5 V4.5 H19 V7.5 M12,4.5 V19.5 M9,19.5 H15"), 2, null),
+        [IconKind.EyeSlash] = new(Parse("M2.5,12 C5,7.6 8.3,5.6 12,5.6 C15.7,5.6 19,7.6 21.5,12 C19,16.4 15.7,18.4 12,18.4 C8.3,18.4 5,16.4 2.5,12 Z M4.5,20.5 L19.5,3.5"), 1.8,
+            Parse("M12,9.2 A2.8,2.8 0 1 1 12,14.8 A2.8,2.8 0 1 1 12,9.2 Z")),
+        [IconKind.Drop] = new(null, 0, Parse("M12,2 C15.6,6.6 19,10.4 19,14.8 A7,7 0 0 1 5,14.8 C5,10.4 8.4,6.6 12,2 Z")),
+        [IconKind.Grid] = new(null, 0, Parse(
+            "M3,3 H8 V8 H3 Z M9.5,3 H14.5 V8 H9.5 Z M16,3 H21 V8 H16 Z M3,9.5 H8 V14.5 H3 Z M9.5,9.5 H14.5 V14.5 H9.5 Z M16,9.5 H21 V14.5 H16 Z " +
+            "M3,16 H8 V21 H3 Z M9.5,16 H14.5 V21 H9.5 Z M16,16 H21 V21 H16 Z")),
+        [IconKind.Solid] = new(null, 0, Parse("M5,6 H19 A2,2 0 0 1 21,8 V16 A2,2 0 0 1 19,18 H5 A2,2 0 0 1 3,16 V8 A2,2 0 0 1 5,6 Z")),
+        [IconKind.Undo] = new(Parse("M8,4 L3.8,8.2 L8,12.4 M3.8,8.2 H14.5 A5.6,5.6 0 0 1 14.5,19.4 H8"), 2, null),
+        [IconKind.Copy] = new(Parse(
+            "M10,8.5 H19 A1.5,1.5 0 0 1 20.5,10 V19 A1.5,1.5 0 0 1 19,20.5 H10 A1.5,1.5 0 0 1 8.5,19 V10 A1.5,1.5 0 0 1 10,8.5 Z " +
+            "M15.5,8.5 V5 A1.5,1.5 0 0 0 14,3.5 H5 A1.5,1.5 0 0 0 3.5,5 V14 A1.5,1.5 0 0 0 5,15.5 H8.5"), 1.8, null),
+        [IconKind.Save] = new(Parse("M12,3.5 V14.8 M7.3,10.3 L12,15 L16.7,10.3 M4,15.5 V18.5 A2,2 0 0 0 6,20.5 H18 A2,2 0 0 0 20,18.5 V15.5"), 2, null),
+        [IconKind.Close] = new(Parse("M6,6 L18,18 M18,6 L6,18"), 2.2, null),
     };
 
     private static Geometry Parse(string data)
